@@ -2,6 +2,24 @@
 
 What changed in each version of Preflight. The newest is at the top.
 
+## [5.6.3] - 2026-12-01
+
+### Added
+
+- **"Are you sure?" checks.** Answering Yes to a Zoom Setup or Equipment Check question now asks you to confirm
+  first, with what to look for. "Have you started the meeting?" and "Have you shared computer audio?" can no longer
+  be skipped past with a quick Yes. Go back keeps you on the same question.
+- **Settings → Layout: Open this window.** Each app (OBS, Zoom, Meeting Media Manager) has a switch. Turn one off
+  and Preflight won't open or arrange it, for example to open only OBS and Zoom. Its place on the layout is kept
+  for when you turn it back on. Saved in `Layout.conf` as `Open=0` or `Open=1`.
+
+### Fixed
+
+- **Meeting Media Manager's yeartext display is no longer moved onto the main screen.** M3 (TLC Edition) starts
+  hidden in the tray, so Preflight sometimes picked the media display instead of M3's own window. Preflight now
+  brings M3's main window out of the tray and finds it by its title. If it can't find it, it leaves every M3 window
+  where it is. The same applies to Try it now and Copy positions in Settings → Layout.
+
 ## [5.6.2] - 2026-11-03
 
 ### Added

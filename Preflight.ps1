@@ -10,7 +10,7 @@ param(
 
 # The version this file is. Bump it for every GitHub release (the release tag
 # must match, e.g. v5.6.0) -- the updater compares the two.
-$Script:AppVersion = [version]"5.6.2"
+$Script:AppVersion = [version]"5.6.3"
 
 $Script:ScriptRoot = if ($PSScriptRoot) {
     $PSScriptRoot
@@ -54,7 +54,8 @@ $Script:Config = @{
     # Default launch order/position/size/timing per mode. Order/X/Y/W/H/DelayMs
     # are each individually overridable from Documents\Preflight Settings\Layout.conf
     # (or from Settings > Layout) -- a field left out of that file just falls
-    # back to the value here.
+    # back to the value here. Every app opens unless Layout.conf says Open=0
+    # (the "Open this window" switch in Settings > Layout).
     LaunchSequenceStandard = @(
         @{ App = "Obs";  Order = 1; X = 803; Y = 0;   W = 1124; H = 1039; DelayMs = 500 }
         @{ App = "Zoom"; Order = 2; X = -11; Y = 0;   W = 823;  H = 388;  DelayMs = 500 }
@@ -107,7 +108,7 @@ function Resolve-LaunchSequence {
     $overrides = if ($Script:LayoutOverrides.ContainsKey($ModeName)) { $Script:LayoutOverrides[$ModeName] } else { @{} }
 
     $merged = foreach ($step in $defaults) {
-        $row = @{ App = $step.App; Order = $step.Order; X = $step.X; Y = $step.Y; W = $step.W; H = $step.H; DelayMs = $step.DelayMs }
+        $row = @{ App = $step.App; Order = $step.Order; X = $step.X; Y = $step.Y; W = $step.W; H = $step.H; DelayMs = $step.DelayMs; Open = 1 }
         if ($overrides.ContainsKey($step.App)) {
             foreach ($field in $overrides[$step.App].Keys) { $row[$field] = $overrides[$step.App][$field] }
         }
@@ -125,22 +126,38 @@ function Get-LaunchStep {
 
 # ----- QUESTIONS -------------------------------------------------------------
 $Script:ZoomQuestionsHost = @(
-    @{ Text = "Have you already started the meeting?"; Sub = "Start the Zoom meeting first, so the computer audio can be shared in it."; Video = "zoom-start-meeting.mp4" }
-    @{ Text = "Have you shared computer audio?"; Sub = "Remote participants need this to hear meeting media."; Video = "zoom-share-audio.mp4" }
+    @{ Text = "Have you already started the meeting?"; Sub = "Start the Zoom meeting first, so the computer audio can be shared in it."; Video = "zoom-start-meeting.mp4"
+       Confirm = @{ Header = "Are you sure the Zoom meeting has started?"; Bullets = @(
+           "The Zoom window shows the meeting itself, not the Zoom Home screen.",
+           "You can see the meeting controls (Mute, Participants, Share) at the bottom.",
+           "If you haven't started it yet, click Go back and start it now.") } }
+    @{ Text = "Have you shared computer audio?"; Sub = "Remote participants need this to hear meeting media."; Video = "zoom-share-audio.mp4"
+       Confirm = @{ Header = "Are you sure computer audio is being shared?"; Bullets = @(
+           "Zoom shows that you are sharing computer audio at the top of the screen.",
+           "Without it, remote participants will NOT hear videos or music.",
+           "If you haven't shared it yet, click Go back and share it now.") } }
 )
 $Script:ZoomQuestionsJoin = @(
-    @{ Text = "Have you already started the meeting?"; Sub = "Start the Zoom meeting first, so the computer audio can be shared in it."; Video = "zoom-start-meeting.mp4" }
-    @{ Text = "Have you shared computer audio?"; Sub = "Remote participants need this to hear meeting media."; Video = "zoom-share-audio.mp4" }
+    @{ Text = "Have you already started the meeting?"; Sub = "Start the Zoom meeting first, so the computer audio can be shared in it."; Video = "zoom-start-meeting.mp4"
+       Confirm = @{ Header = "Are you sure the Zoom meeting has started?"; Bullets = @(
+           "The Zoom window shows the meeting itself, not the Zoom Home screen.",
+           "You can see the meeting controls (Mute, Participants, Share) at the bottom.",
+           "If you haven't started it yet, click Go back and start it now.") } }
+    @{ Text = "Have you shared computer audio?"; Sub = "Remote participants need this to hear meeting media."; Video = "zoom-share-audio.mp4"
+       Confirm = @{ Header = "Are you sure computer audio is being shared?"; Bullets = @(
+           "Zoom shows that you are sharing computer audio at the top of the screen.",
+           "Without it, remote participants will NOT hear videos or music.",
+           "If you haven't shared it yet, click Go back and share it now.") } }
 )
 $Script:EquipmentQuestionsRegular = @(
-    @{ Text = "Are all cables plugged into the laptop?";                Sub = "Check the photo below to confirm each cable is connected to the correct port.";  Photo = "check-laptop-connections.jpg" }
-    @{ Text = "Is the RCA-to-Aux cable connected to the mixer?";        Sub = "Connects Mixer Output to the Laptop Input";                                                        Photo = "check-rca-cable.jpg" }
-    @{ Text = "Are the USB Audio Adapter cables on the adapter ports?"; Sub = "Mic Input should be plugged in as shown for Zoom Mic Input";                                            Photo = "check-usb-cables.jpg" }
-    @{ Text = "Is the HDMI-to-Ethernet converter set up?";              Sub = "Required for a stable and reliable HDMI display signal to the TVs.";                                     Photo = "check-hdmi-converter.jpg" }
+    @{ Text = "Are all cables plugged into the laptop?";                Sub = "Check the photo below to confirm each cable is connected to the correct port.";  Photo = "check-laptop-connections.jpg"; Confirm = @{ Header = "Are you sure all cables are plugged in?"; Bullets = @("Compare each cable with the photo, port by port.") } }
+    @{ Text = "Is the RCA-to-Aux cable connected to the mixer?";        Sub = "Connects Mixer Output to the Laptop Input";                                                        Photo = "check-rca-cable.jpg"; Confirm = @{ Header = "Are you sure the RCA-to-Aux cable is connected?"; Bullets = @("Check both ends: the mixer output and the laptop input.") } }
+    @{ Text = "Are the USB Audio Adapter cables on the adapter ports?"; Sub = "Mic Input should be plugged in as shown for Zoom Mic Input";                                            Photo = "check-usb-cables.jpg"; Confirm = @{ Header = "Are you sure the USB Audio Adapter cables are on the right ports?"; Bullets = @("Check the Mic Input cable matches the photo exactly.") } }
+    @{ Text = "Is the HDMI-to-Ethernet converter set up?";              Sub = "Required for a stable and reliable HDMI display signal to the TVs.";                                     Photo = "check-hdmi-converter.jpg"; Confirm = @{ Header = "Are you sure the HDMI-to-Ethernet converter is set up?"; Bullets = @("Check its lights are on and the cables match the photo.") } }
 )
 $Script:EquipmentQuestionsNonZoom = @(
-    @{ Text = "Are the cables plugged into the laptop?"; Sub = "Check the photo below to confirm the AC Power and HDMI cables are connected — no RCA-Aux or USB Audio needed for this setup."; Photo = "check-admin-nonzoom-connections.jpg" }
-    @{ Text = "Is the HDMI-to-Ethernet converter set up?"; Sub = "Required for a stable internet connection during the meeting."; Photo = "check-hdmi-converter.jpg" }
+    @{ Text = "Are the cables plugged into the laptop?"; Sub = "Check the photo below to confirm the AC Power and HDMI cables are connected — no RCA-Aux or USB Audio needed for this setup."; Photo = "check-admin-nonzoom-connections.jpg"; Confirm = @{ Header = "Are you sure the cables are plugged in?"; Bullets = @("Check both the AC Power and HDMI cables against the photo.") } }
+    @{ Text = "Is the HDMI-to-Ethernet converter set up?"; Sub = "Required for a stable internet connection during the meeting."; Photo = "check-hdmi-converter.jpg"; Confirm = @{ Header = "Are you sure the HDMI-to-Ethernet converter is set up?"; Bullets = @("Check its lights are on and the cables match the photo.") } }
 )
 
 # Sections: Zoom -> Equipment
@@ -345,6 +362,16 @@ function Get-AllAppPositions {
     }
     
     foreach ($app in $processMap.Keys) {
+        if ($app -eq 'M3') {
+            # Only M3's main window, never the media (yeartext) display.
+            $h = Find-M3MainWindow -Visible
+            $rect = New-Object Win32Native+RECT
+            if ($h -ne [IntPtr]::Zero -and [Win32Native]::GetWindowRect($h, [ref]$rect)) {
+                $positions[$app] = @{ X = $rect.Left; Y = $rect.Top; W = $rect.Right - $rect.Left; H = $rect.Bottom - $rect.Top }
+                Write-Log "Captured position for M3 main window: $($rect.Left),$($rect.Top)"
+            }
+            continue
+        }
         foreach ($processName in $processMap[$app]) {
             $pos = Get-WindowPosition -ProcessName $processName
             if ($pos) {
@@ -377,7 +404,7 @@ function Import-PreflightLayoutOverrides {
         $appName = $tokens[0]
         $fields  = @{}
         for ($i = 1; $i -lt $tokens.Count; $i++) {
-            if ($tokens[$i] -match '^(App|Order|X|Y|W|H|DelayMs)=(-?\d+)$') {
+            if ($tokens[$i] -match '^(App|Order|X|Y|W|H|DelayMs|Open)=(-?\d+)$') {
                 $fields[$Matches[1]] = [int]$Matches[2]
             }
         }
@@ -394,8 +421,9 @@ function Save-PreflightLayoutMode {
     param([string]$ModeName, [array]$Rows, [string]$Path = $Script:LayoutFile)
     $newSection = @("[$ModeName]")
     foreach ($r in ($Rows | Sort-Object Order)) {
-        $newSection += "{0,-8}Order={1}  X={2}  Y={3}  W={4}  H={5}  DelayMs={6}" -f `
-            $r.App, $r.Order, $r.X, $r.Y, $r.W, $r.H, $r.DelayMs
+        $open = if ($r.ContainsKey('Open') -and $r.Open -eq 0) { 0 } else { 1 }
+        $newSection += "{0,-8}Order={1}  X={2}  Y={3}  W={4}  H={5}  DelayMs={6}  Open={7}" -f `
+            $r.App, $r.Order, $r.X, $r.Y, $r.W, $r.H, $r.DelayMs, $open
     }
 
     $dir = Split-Path $Path -Parent
@@ -564,6 +592,49 @@ public class Win32Native {
     public const uint WM_LBUTTONDOWN = 0x0201;
     public const uint WM_LBUTTONUP   = 0x0202;
     public const uint WM_MOUSEWHEEL  = 0x020A;
+}
+'@
+}
+
+# Lists every top-level window of given processes, hidden ones included.
+# Process.MainWindowHandle can't be trusted for M3 (TLC Edition): its main
+# window starts hidden in the tray, so Windows hands back the visible media
+# (yeartext) window instead.
+if (-not ([System.Management.Automation.PSTypeName]'PreflightWindows').Type) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public class PreflightWindowInfo {
+    public IntPtr Handle; public string Title; public bool Visible; public int ProcessId;
+}
+public class PreflightWindows {
+    private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder s, int max);
+    [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+    private const uint GW_OWNER = 4;
+    // Unowned top-level windows with a title (owned ones are dialogs/popups).
+    public static List<PreflightWindowInfo> ForProcesses(int[] pids) {
+        var want = new HashSet<int>(pids);
+        var list = new List<PreflightWindowInfo>();
+        EnumWindows((h, l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (!want.Contains((int)pid)) return true;
+            if (GetWindow(h, GW_OWNER) != IntPtr.Zero) return true;
+            int len = GetWindowTextLength(h);
+            if (len <= 0) return true;
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(h, sb, sb.Capacity);
+            list.Add(new PreflightWindowInfo { Handle = h, Title = sb.ToString(), Visible = IsWindowVisible(h), ProcessId = (int)pid });
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
 }
 '@
 }
@@ -1821,7 +1892,17 @@ $xaml = @'
                 <Border Grid.Row="1" Grid.Column="2" Background="#1A2338" CornerRadius="14" Padding="24,20" VerticalAlignment="Top">
                   <StackPanel>
                     <TextBlock Text="Selected window" Foreground="#9AA6BE" FontSize="13"/>
-                    <TextBlock x:Name="LayoutSelName" Text="Pick a window" Foreground="#E8EDF6" FontSize="22" FontWeight="Bold" Margin="0,0,0,16"/>
+                    <TextBlock x:Name="LayoutSelName" Text="Pick a window" Foreground="#E8EDF6" FontSize="22" FontWeight="Bold" Margin="0,0,0,12"/>
+
+                    <Grid Margin="0,0,0,16">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="Open this window" Foreground="#E8EDF6" FontSize="16"/>
+                        <TextBlock Text="When off, Preflight won't open or arrange it" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <CheckBox x:Name="LayoutOpen" Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" VerticalAlignment="Center"
+                                AutomationProperties.Name="Open this window"/>
+                    </Grid>
 
                     <Grid x:Name="LayoutFieldsGrid" Margin="0,0,0,16">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -2133,6 +2214,7 @@ $Script:settingsUpdatesPanel      = $Script:window.FindName("SettingsUpdatesPane
 $Script:layoutCanvas              = $Script:window.FindName("LayoutCanvas")
 $Script:layoutSnap                = $Script:window.FindName("LayoutSnap")
 $Script:layoutSelName             = $Script:window.FindName("LayoutSelName")
+$Script:layoutOpen                = $Script:window.FindName("LayoutOpen")
 $Script:layoutX                   = $Script:window.FindName("LayoutX")
 $Script:layoutY                   = $Script:window.FindName("LayoutY")
 $Script:layoutW                   = $Script:window.FindName("LayoutW")
@@ -2538,6 +2620,21 @@ function Advance-Question {
     }
 }
 
+# Yes on a question: if it has a Confirm entry, ask "Are you sure?" first.
+# Users tend to click Yes without checking, so the overlay makes them stop
+# and look before moving on. Go back keeps them on the same question.
+function Confirm-QuestionYes {
+    $q = $Script:Sections[$Script:State.SectionIdx].Questions[$Script:State.QuestionIdx]
+    if ($q.ContainsKey('Confirm') -and $q.Confirm) {
+        Write-Log "Asking for confirmation: $($q.Confirm.Header)"
+        Show-ConfirmAction -Header $q.Confirm.Header -Bullets $q.Confirm.Bullets `
+            -OnConfirm { Write-Log "Confirmed -- continuing."; Advance-Question } `
+            -OnCancel  { Write-Log "Went back to: $($Script:Sections[$Script:State.SectionIdx].Questions[$Script:State.QuestionIdx].Text)" }
+    } else {
+        Advance-Question
+    }
+}
+
 function Start-EquipmentSection {
     if ($Script:Config.BluetoothMode -and -not $Script:State.BluetoothConfirmed) {
         Show-BluetoothSetupScreen
@@ -2653,14 +2750,36 @@ function Invoke-ZoomStep {
 
 function Invoke-M3Step {
     param($Step, $StepNum, $AppCount)
+    # M3 (TLC Edition) starts hidden in the tray; running it again while it's
+    # up brings its main window out. Only that window is laid out: if it
+    # can't be found, M3 is left alone rather than risk moving the media
+    # (yeartext) display onto the main screen.
     Set-SetupStatus "Starting Meeting Media Manager..." "$StepNum of $AppCount  —  M3"
-    if (Test-Path $Script:Config.M3Path) {
+    $running = [bool](Get-Process -Name $Script:Config.M3ProcessNames -ErrorAction SilentlyContinue)
+    if (-not (Test-Path $Script:Config.M3Path)) {
+        Write-Log "M3 path not found: $($Script:Config.M3Path)" "WARN"
+        if (-not $running) { Write-Log "M3 isn't running either -- skipping M3."; return }
+    } elseif (-not $running) {
         try { Start-Process -FilePath $Script:Config.M3Path; Write-Log "Launched M3." }
-        catch { Write-Log "M3 launch failed: $($_.Exception.Message)" "ERROR" }
-    } else { Write-Log "M3 path not found." "WARN" }
+        catch { Write-Log "M3 launch failed: $($_.Exception.Message)" "ERROR"; return }
+        # Wait for M3 to create its (hidden) main window before asking it to show.
+        $h = Find-M3MainWindow -TimeoutSeconds $Script:Config.WindowWaitSeconds
+        if ($h -eq [IntPtr]::Zero) { Write-Log "M3 started but its main window never appeared." "WARN" }
+    }
+
+    $main = Find-M3MainWindow -Visible
+    if ($main -eq [IntPtr]::Zero -and (Test-Path $Script:Config.M3Path)) {
+        Write-Log "M3 main window is hidden in the tray -- asking M3 to show it."
+        try { Start-Process -FilePath $Script:Config.M3Path } catch { Write-Log "Couldn't ask M3 to show: $($_.Exception.Message)" "WARN" }
+        $main = Find-M3MainWindow -TimeoutSeconds 15 -Visible
+    }
+    if ($main -eq [IntPtr]::Zero) {
+        Write-Log "Couldn't find M3's main window -- not moving any M3 window, so the media display stays where it is." "WARN"
+        return
+    }
+
     Set-SetupStatus "Positioning Meeting Media Manager..." "$StepNum of $AppCount  —  M3"
-    Move-AppWindow -ProcessNames $Script:Config.M3ProcessNames -DisplayName "M3" `
-                   -X $Step.X -Y $Step.Y -W $Step.W -H $Step.H
+    Move-WindowHandle -Handle $main -DisplayName "M3" -X $Step.X -Y $Step.Y -W $Step.W -H $Step.H
 }
 
 function Set-EmeetVcamStatus {
@@ -3089,7 +3208,7 @@ function Show-LayoutMode {
     if (-not $Script:LayoutEditorRowsByMode.ContainsKey($ModeName)) {
         # Deep-copy so editing doesn't mutate the resolved defaults/overrides directly.
         $Script:LayoutEditorRowsByMode[$ModeName] = @(Resolve-LaunchSequence -ModeName $ModeName | ForEach-Object {
-            @{ App = $_.App; Order = $_.Order; X = $_.X; Y = $_.Y; W = $_.W; H = $_.H; DelayMs = $_.DelayMs }
+            @{ App = $_.App; Order = $_.Order; X = $_.X; Y = $_.Y; W = $_.W; H = $_.H; DelayMs = $_.DelayMs; Open = $_.Open }
         })
     }
     Build-LayoutCanvas
@@ -3214,8 +3333,10 @@ function Update-LayoutTile {
     [System.Windows.Controls.Canvas]::SetTop($tile,  $row.Y)
     $tile.Width  = [Math]::Max(1, $row.W)
     $tile.Height = [Math]::Max(1, $row.H)
-    $tile.FindName('OrderText').Text = "$($row.Order)"
-    $tile.FindName('SizeText').Text  = "$($row.W) $([char]0x00D7) $($row.H)   at $($row.X), $($row.Y)"
+    $isOpen = ($row.Open -ne 0)
+    $tile.FindName('OrderText').Text = if ($isOpen) { "$($row.Order)" } else { "$([char]0x2013)" }
+    $tile.FindName('SizeText').Text  = if ($isOpen) { "$($row.W) $([char]0x00D7) $($row.H)   at $($row.X), $($row.Y)" } else { "Won't open" }
+    $tile.Opacity = if ($isOpen) { 1.0 } else { 0.45 }
 
     $selected = ($App -eq $Script:LayoutSelected)
     $body  = $tile.FindName('Body')
@@ -3242,6 +3363,10 @@ function Update-LayoutInspector {
     foreach ($ctl in @($Script:layoutX, $Script:layoutY, $Script:layoutW, $Script:layoutH, $Script:layoutDelay,
                        $Script:btnLayoutPresetTileLeft, $Script:btnLayoutPresetTileRight,
                        $Script:btnLayoutPresetCenter, $Script:btnLayoutPresetFullscreen)) { $ctl.IsEnabled = $enabled }
+    $Script:LayoutSyncingOpen = $true
+    $Script:layoutOpen.IsEnabled = $enabled
+    $Script:layoutOpen.IsChecked = ($row -and $row.Open -ne 0)
+    $Script:LayoutSyncingOpen = $false
     if (-not $row) {
         $Script:layoutSelName.Text = "Pick a window"
         $Script:layoutOrderText.Text = ""
@@ -3256,7 +3381,10 @@ function Update-LayoutInspector {
     $Script:layoutW.Text         = "$($row.W)"
     $Script:layoutH.Text         = "$($row.H)"
     $Script:layoutDelay.Text     = "$($row.DelayMs)"
-    $Script:layoutOrderText.Text = "Opens $(Get-OrdinalText $row.Order) of $count"
+    # Ordinal among the apps that will actually open.
+    $openRows = @(Get-LayoutRows | Where-Object { $_.Open -ne 0 })
+    $openPos  = @($openRows | Where-Object { $_.Order -le $row.Order }).Count
+    $Script:layoutOrderText.Text = if ($row.Open -ne 0) { "Opens $(Get-OrdinalText $openPos) of $($openRows.Count)" } else { "Switched off: won't open" }
     $Script:btnLayoutEarlier.IsEnabled = ($row.Order -gt 1)
     $Script:btnLayoutLater.IsEnabled   = ($row.Order -lt $count)
 }
@@ -3372,6 +3500,21 @@ function Set-LayoutField {
     Update-LayoutInspector
 }
 
+function Set-LayoutOpen {
+    # "Open this window" switch: an app switched off keeps its place and size
+    # but Preflight doesn't open or arrange it when launching.
+    param([bool]$On)
+    if ($Script:LayoutSyncingOpen) { return }
+    $row = if ($Script:LayoutSelected) { Get-LayoutRow $Script:LayoutSelected } else { $null }
+    if (-not $row) { return }
+    $row.Open = if ($On) { 1 } else { 0 }
+    Update-LayoutTile -App $row.App
+    Update-LayoutInspector
+    $label = $Script:LayoutAppLabels[$row.App]
+    if ($On) { Update-LayoutToolsStatus "$label will open. Save to keep it." "#9AA6BE" }
+    else     { Update-LayoutToolsStatus "$label won't open or be arranged. Save to keep it." "#9AA6BE" }
+}
+
 function Move-LayoutRow {
     param([string]$App, [int]$Direction)
     $rows = @(Get-LayoutRows | Sort-Object Order)
@@ -3436,12 +3579,17 @@ function Invoke-LayoutTryNow {
     # launched or saved), and steps Preflight out of the way for a few seconds.
     $names = @{ Obs = $Script:Config.ObsProcessNames; Zoom = $Script:Config.ZoomProcessNames; M3 = $Script:Config.M3ProcessNames }
     $moved = 0
-    foreach ($row in (Get-LayoutRows | Sort-Object Order)) {
-        $proc = Get-Process -Name $names[$row.App] -ErrorAction SilentlyContinue |
-                Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-        if (-not $proc) { continue }
-        [Win32Native]::ShowWindow($proc.MainWindowHandle, [Win32Native]::SW_RESTORE) | Out-Null
-        [Win32Native]::MoveWindow($proc.MainWindowHandle, $row.X, $row.Y, $row.W, $row.H, $true) | Out-Null
+    foreach ($row in (Get-LayoutRows | Where-Object { $_.Open -ne 0 } | Sort-Object Order)) {
+        if ($row.App -eq 'M3') {
+            $hwnd = Find-M3MainWindow -Visible     # never the media display
+        } else {
+            $proc = Get-Process -Name $names[$row.App] -ErrorAction SilentlyContinue |
+                    Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            $hwnd = if ($proc) { $proc.MainWindowHandle } else { [IntPtr]::Zero }
+        }
+        if ($hwnd -eq [IntPtr]::Zero) { continue }
+        [Win32Native]::ShowWindow($hwnd, [Win32Native]::SW_RESTORE) | Out-Null
+        [Win32Native]::MoveWindow($hwnd, $row.X, $row.Y, $row.W, $row.H, $true) | Out-Null
         $moved++
     }
     if ($moved -eq 0) {
@@ -3467,7 +3615,7 @@ function Reset-LayoutToDefaults {
     $mode = $Script:LayoutEditorCurrentMode
     if (-not $mode) { return }
     $Script:LayoutEditorRowsByMode[$mode] = @(Get-PreflightSequenceDefaults -ModeName $mode | ForEach-Object {
-        @{ App = $_.App; Order = $_.Order; X = $_.X; Y = $_.Y; W = $_.W; H = $_.H; DelayMs = $_.DelayMs }
+        @{ App = $_.App; Order = $_.Order; X = $_.X; Y = $_.Y; W = $_.W; H = $_.H; DelayMs = $_.DelayMs; Open = 1 }
     })
     $Script:LayoutResetPending = $true
     Build-LayoutCanvas
@@ -3565,6 +3713,36 @@ function Find-AppMainWindow {
     return $null
 }
 
+# ----- M3 (TLC Edition) main window -------------------------------------------
+# M3 has two big windows: its main window ("Meeting Media Manager", or
+# "<page> - M³") and the media display ("Media Player - M³") that shows the
+# yeartext on the TVs. Only the main window may ever be laid out.
+function Test-M3MainWindowTitle {
+    param([string]$Title)
+    if (-not $Title) { return $false }
+    if ($Title -like 'Media Player*' -or $Title -like 'Website Stream*') { return $false }
+    return ($Title -eq 'Meeting Media Manager' -or $Title.EndsWith(" - M$([char]0x00B3)"))
+}
+
+function Find-M3MainWindow {
+    # Returns the M3 main window's handle, or [IntPtr]::Zero if none turns up
+    # within the timeout. -Visible waits for it to be on screen (not in the tray).
+    param([int]$TimeoutSeconds = 0, [switch]$Visible)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $pids = @(Get-Process -Name $Script:Config.M3ProcessNames -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        if ($pids.Count) {
+            $hit = [PreflightWindows]::ForProcesses([int[]]$pids) |
+                   Where-Object { (Test-M3MainWindowTitle $_.Title) -and (-not $Visible -or $_.Visible) } |
+                   Select-Object -First 1
+            if ($hit) { return $hit.Handle }
+        }
+        if ((Get-Date) -ge $deadline) { break }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
+    return [IntPtr]::Zero
+}
+
 function Move-AppWindow {
     param([string[]]$ProcessNames, [string]$DisplayName,
           [int]$X, [int]$Y, [int]$W, [int]$H, [string]$TitleContains = "")
@@ -3572,16 +3750,20 @@ function Move-AppWindow {
                                -TimeoutSeconds $Script:Config.WindowWaitSeconds `
                                -TitleContains $TitleContains
     if (-not $proc) { Write-Log "Timed out waiting for $DisplayName" "WARN"; return }
+    Move-WindowHandle -Handle $proc.MainWindowHandle -DisplayName $DisplayName -X $X -Y $Y -W $W -H $H
+}
 
+function Move-WindowHandle {
+    param([IntPtr]$Handle, [string]$DisplayName, [int]$X, [int]$Y, [int]$W, [int]$H)
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         try {
-            [Win32Native]::ShowWindow($proc.MainWindowHandle, [Win32Native]::SW_RESTORE) | Out-Null
+            [Win32Native]::ShowWindow($Handle, [Win32Native]::SW_RESTORE) | Out-Null
             Start-Sleep -Milliseconds 400
-            [Win32Native]::MoveWindow($proc.MainWindowHandle, $X, $Y, $W, $H, $true) | Out-Null
+            [Win32Native]::MoveWindow($Handle, $X, $Y, $W, $H, $true) | Out-Null
             Start-Sleep -Milliseconds 250
 
             $rect = New-Object Win32Native+RECT
-            [Win32Native]::GetWindowRect($proc.MainWindowHandle, [ref]$rect) | Out-Null
+            [Win32Native]::GetWindowRect($Handle, [ref]$rect) | Out-Null
             $gotX = $rect.Left; $gotY = $rect.Top
             $gotW = $rect.Right - $rect.Left; $gotH = $rect.Bottom - $rect.Top
             # Windows often reports a few px of invisible drop-shadow border in
@@ -3797,8 +3979,11 @@ function Start-Launch {
     }
 
     $modeName = Get-PreflightModeName
-    $sequence = Resolve-LaunchSequence -ModeName $modeName
+    $all      = Resolve-LaunchSequence -ModeName $modeName
+    $sequence = @($all | Where-Object { $_.Open -ne 0 })
+    $skipped  = @($all | Where-Object { $_.Open -eq 0 } | ForEach-Object { $_.App })
     Write-Log "Launch sequence ($modeName): $(($sequence | ForEach-Object { $_.App }) -join ' -> ')"
+    if ($skipped.Count) { Write-Log "Not opening (switched off in Settings > Layout): $($skipped -join ', ')" }
 
     $appCount = $sequence.Count
 
@@ -4307,8 +4492,8 @@ $Script:btnZoomIntroContinue.Add_Click({
     Show-CurrentQuestion
 })
 
-$Script:btnYes.Add_Click({    Advance-Question })
-$Script:btnYesEq.Add_Click({  Advance-Question })
+$Script:btnYes.Add_Click({    Confirm-QuestionYes })
+$Script:btnYesEq.Add_Click({  Confirm-QuestionYes })
 $Script:btnShowHow.Add_Click({ Open-MediaVideo })
 
 $Script:btnCloseVideo.Add_Click({
@@ -4402,6 +4587,8 @@ $Script:btnLayoutPresetCenter.Add_Click({     Invoke-LayoutPreset "Center" })
 $Script:btnLayoutPresetFullscreen.Add_Click({ Invoke-LayoutPreset "Fullscreen" })
 $Script:btnLayoutEarlier.Add_Click({ if ($Script:LayoutSelected) { Move-LayoutRow -App $Script:LayoutSelected -Direction -1 } })
 $Script:btnLayoutLater.Add_Click({   if ($Script:LayoutSelected) { Move-LayoutRow -App $Script:LayoutSelected -Direction 1 } })
+$Script:layoutOpen.Add_Checked({   Set-LayoutOpen -On $true })
+$Script:layoutOpen.Add_Unchecked({ Set-LayoutOpen -On $false })
 
 # Inspector boxes commit on Enter or when focus leaves; the field name rides in Tag.
 $Script:OnLayoutFieldLostFocus = { param($s, $e) Set-LayoutField -Field $s.Tag -Text $s.Text }
