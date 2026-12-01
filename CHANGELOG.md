@@ -2,6 +2,16 @@
 
 What changed in each version of Preflight. The newest is at the top.
 
+## [5.6.4] - 2026-12-01
+
+### Changed
+
+- **EMEET virtual camera step.** Preflight clicks the V Cam button, waits 4.5 seconds for EMEET STUDIO to show it,
+  then clicks Enable Virtual Camera. Two seconds later it moves on to the next step. The scroll after the clicks
+  is gone.
+- EMEET STUDIO is placed bottom-right, resting on the taskbar, while the virtual camera is turned on, so the
+  clicks land on the right buttons.
+
 ## [5.6.3] - 2026-12-01
 
 ### Added

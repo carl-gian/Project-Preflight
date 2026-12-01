@@ -10,7 +10,7 @@ param(
 
 # The version this file is. Bump it for every GitHub release (the release tag
 # must match, e.g. v5.6.0) -- the updater compares the two.
-$Script:AppVersion = [version]"5.6.3"
+$Script:AppVersion = [version]"5.6.4"
 
 $Script:ScriptRoot = if ($PSScriptRoot) {
     $PSScriptRoot
@@ -40,7 +40,14 @@ $Script:Config = @{
     # Position/size EMEET STUDIO is moved to while its virtual camera is turned
     # on. The background clicks are aimed at this rect. EMEET is not part of
     # the final meeting layout.
-    EmeetVcamRect       = @{ X = 786; Y = 180; W = 1140; H = 619 }
+    # Bottom-right, resting on the taskbar, so the clicks in EmeetClicks land.
+    EmeetVcamRect       = @{ X = 786; Y = 420; W = 1140; H = 619 }
+    # The two clicks that turn on the virtual camera (screen pixels), the
+    # wait between them, and the wait after the last one before moving on.
+    EmeetClickVcamTab   = @{ X = 1401; Y = 802 }
+    EmeetClickEnable    = @{ X = 1592; Y = 936 }
+    EmeetClickGapMs     = 4500
+    EmeetAfterClicksMs  = 2000
     WebcamName          = "PTZ Camera"
     WebcamInstanceId    = "USB\VID_328F&PID_00C0&MI_00\8&28D0322B&0&0000"
     JwLibraryShortcut   = "JW Library.lnk"
@@ -2836,21 +2843,20 @@ function Send-EmeetBackgroundWheel {
 }
 
 function Send-EmeetAutoClicks {
-    # The same steps an operator makes by hand: open the V Cam tab, click
-    # Enable Virtual Camera, then scroll the panel so it settles on the right view.
+    # The same steps an operator makes by hand: open the V Cam tab, wait for
+    # EMEET STUDIO to show it, click Enable Virtual Camera, then give it a
+    # moment before Preflight moves on.
     param([IntPtr]$Hwnd)
+    $c = $Script:Config
     Set-EmeetVcamStatus "Opening the V Cam tab..."
-    Send-EmeetBackgroundClick -Top $Hwnd -X 1401 -Y 561
-    Start-Sleep -Milliseconds 500
+    Send-EmeetBackgroundClick -Top $Hwnd -X $c.EmeetClickVcamTab.X -Y $c.EmeetClickVcamTab.Y
+    Start-Sleep -Milliseconds $c.EmeetClickGapMs
 
     Set-EmeetVcamStatus "Turning on the virtual camera..."
-    Send-EmeetBackgroundClick -Top $Hwnd -X 1593 -Y 703
-    Start-Sleep -Milliseconds 500
-
-    Set-EmeetVcamStatus "Settling the view..."
-    Send-EmeetBackgroundWheel -Top $Hwnd -X 1200 -Y 600 -Delta -2000
-    Start-Sleep -Milliseconds 300
+    Send-EmeetBackgroundClick -Top $Hwnd -X $c.EmeetClickEnable.X -Y $c.EmeetClickEnable.Y
     Write-Log "EMEET STUDIO virtual-camera click sequence complete."
+    Set-EmeetVcamStatus "The virtual camera is on."
+    Start-Sleep -Milliseconds $c.EmeetAfterClicksMs
 }
 
 function Show-EmeetSetupScreen {
@@ -2949,12 +2955,7 @@ function Enable-EmeetVcam {
         Write-Log "EMEET STUDIO window not found for VCAM setup." "WARN"
     }
 
-    if ($vcamOk) {
-        Set-EmeetVcamStatus "The virtual camera is on."
-        Start-Sleep -Milliseconds 700
-    } else {
-        Start-Sleep -Milliseconds 1500
-    }
+    if (-not $vcamOk) { Start-Sleep -Milliseconds 1500 }
     $Script:State.EmeetVcamEnabled = $true
     Show-DetectionScreen
 }
