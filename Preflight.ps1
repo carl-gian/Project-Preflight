@@ -3037,16 +3037,23 @@ function Start-ZoomMeeting {
     $x = $rect.Left + $pt.X; $y = $rect.Top + $pt.Y
 
     Set-ZoomIntroStatus "Starting the meeting..."
-    Write-Log "Clicking New meeting at $x,$y (in the background)."
-    Send-EmeetBackgroundClick -Top $h -X $x -Y $y
-
-    # If Zoom ignored the background click, one real click. Never more: a
+    # Zoom ignores background clicks on New meeting, and Preflight's own
+    # window sits over that spot. So for this one click Preflight steps back,
+    # Zoom comes to the front, and the mouse clicks it once. Never twice: a
     # second press could start a second meeting.
-    if (-not (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 8) -and -not (Get-ZoomWindow -Kind Connecting)) {
-        Write-Log "Nothing happened -- clicking New meeting with the mouse once."
-        Send-RealClick -X $x -Y $y
-    }
-    if (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 30) { Write-Log "Zoom meeting started."; return $true }
+    $Script:window.Topmost = $false
+    $Script:window.WindowState = 'Minimized'
+    Start-Sleep -Milliseconds 400
+    [void][Win32Native]::AllowSetForegroundWindow([Win32Native]::ASFW_ANY)
+    [void][Win32Native]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 600
+    Write-Log "Clicking New meeting at $x,$y."
+    Send-RealClick -X $x -Y $y
+    $started = Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 30
+    $Script:window.WindowState = 'Normal'
+    $Script:window.Topmost = $true
+    $Script:window.Activate() | Out-Null
+    if ($started) { Write-Log "Zoom meeting started."; return $true }
     Write-Log "Clicked New meeting, but no meeting window opened." "WARN"
     return $false
 }
