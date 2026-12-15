@@ -3906,14 +3906,27 @@ function Get-ZoomChange {
     } finally { $after.Dispose() }
 }
 
+# How much part of a window (X,Y,W,H as fractions of it) changed since $Before.
+function Get-ZoomAreaChange {
+    param([IntPtr]$Handle, $Before, [double[]]$Area)
+    if (-not $Before) { return -1 }
+    $after = Get-ZoomPicture $Handle
+    if (-not $after) { return -1 }
+    try {
+        $w = $after.Width; $h = $after.Height
+        return [ZoomAuto]::Difference($Before, $after, [int]($w * $Area[0]), [int]($h * $Area[1]), [int]($w * $Area[2]), [int]($h * $Area[3]))
+    } finally { $after.Dispose() }
+}
+
 # Presses a found button: its UI Automation action, then -- only if that
 # certainly did nothing -- a cursor click. $Expect says whether it worked.
 function Invoke-ZoomPress {
-    param($Hit, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange)
+    param($Hit, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange, [double[]]$ChangeArea, [double]$ChangeMin = 4)
     $t = $Script:ZoomTargets[$Hit.Key]
     $before = Get-ZoomPicture $Hit.Handle
     $windowsBefore = Get-ZoomWindowKey
-    $worked = if ($ExpectChange) { { (Get-ZoomChange $Hit $before) -gt 3 } } else { $Expect }
+    $worked = if ($ChangeArea) { { (Get-ZoomAreaChange $Hit.Handle $before $ChangeArea) -gt $ChangeMin } }
+              elseif ($ExpectChange) { { (Get-ZoomChange $Hit $before) -gt 3 } } else { $Expect }
     try {
         if ($Hit.Method -like 'name*') {
             $region = [int[]]@(0, 0, 0, 0)
@@ -3993,15 +4006,18 @@ function New-ZoomResult {
 }
 
 # Finds then presses one button. Returns $null when it worked, or the
-# failure in plain words.
-function Invoke-ZoomStep {
-    param([string]$Key, [IntPtr]$Handle, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange)
+# failure in plain words. (Not Invoke-ZoomStep: that's the launch sequence's.)
+# -ChangeArea X,Y,W,H (fractions of the window) and -ChangeMin: the press
+# worked when that part of the window changes by more than -ChangeMin.
+function Invoke-ZoomAutoStep {
+    param([string]$Key, [IntPtr]$Handle, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange,
+          [double[]]$ChangeArea, [double]$ChangeMin = 4, [switch]$NoFixed)
     $label = $Script:ZoomTargets[$Key].Label
     Clear-ZoomArea
     $cache = @{}
-    try { $hit = Find-ZoomTarget -Key $Key -Handle $Handle -Cache $cache } finally { Clear-ZoomCache $cache }
+    try { $hit = Find-ZoomTarget -Key $Key -Handle $Handle -Cache $cache -NoFixed:$NoFixed } finally { Clear-ZoomCache $cache }
     if (-not $hit.Found) { return "Preflight couldn't find $label in Zoom." }
-    $r = Invoke-ZoomPress -Hit $hit -Expect $Expect -TimeoutSeconds $TimeoutSeconds -ExpectChange:$ExpectChange
+    $r = Invoke-ZoomPress -Hit $hit -Expect $Expect -TimeoutSeconds $TimeoutSeconds -ExpectChange:$ExpectChange -ChangeArea $ChangeArea -ChangeMin $ChangeMin
     if (-not $r.Ok) { return "Preflight pressed $label, but $($r.Why)." }
     Write-Log "Zoom: $label worked ($($r.Method))."
     return $null
@@ -4035,7 +4051,7 @@ function Start-ZoomMeetingAuto {
     Wait-UiMs 1500     # Zoom lays its buttons out again after a resize
     Set-ZoomStatus "Starting the meeting..."
     # Never pressed twice: a second press could start a second meeting.
-    $fail = Invoke-ZoomStep -Key NewMeeting -Handle $zoomHome.Handle -TimeoutSeconds 10 -Expect {
+    $fail = Invoke-ZoomAutoStep -Key NewMeeting -Handle $zoomHome.Handle -TimeoutSeconds 10 -Expect {
         [bool](Get-ZoomWindow -Kind Meeting) -or [bool](Get-ZoomWindow -Kind Connecting) }
     if ($fail) { return (New-ZoomResult $false $fail) }
     if (-not (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 40)) { return (New-ZoomResult $false "Zoom didn't open the meeting window after New meeting.") }
@@ -4080,47 +4096,65 @@ function Start-ZoomAudioShareAuto {
     $share = Find-ZoomShareWindow
     if (-not $share) {
         # Alt+S: set on the laptop as a global Zoom shortcut for sharing.
-        Send-ZoomShareShortcut
-        if (Wait-ZoomCondition { [bool](Find-ZoomShareWindow) } 5) { Write-Log "Zoom: Alt+S opened the share window." }
-        else { Write-Log "Zoom: Alt+S didn't open the share window, so Preflight presses Share." }
+        if (Send-ZoomShareShortcut $meeting.Handle) {
+            if (Wait-ZoomCondition { [bool](Find-ZoomShareWindow) } 6) { Write-Log "Zoom: Alt+S opened the share window." }
+            else { Write-Log "Zoom: Alt+S didn't open the share window, so Preflight presses Share." }
+        }
         $share = Find-ZoomShareWindow
     }
     if (-not $share) {
-        $fail = Invoke-ZoomStep -Key ShareToolbar -Handle $meeting.Handle -TimeoutSeconds 8 -Expect { [bool](Find-ZoomShareWindow) }
+        $fail = Invoke-ZoomAutoStep -Key ShareToolbar -Handle $meeting.Handle -TimeoutSeconds 8 -Expect { [bool](Find-ZoomShareWindow) }
         if ($fail) { return (New-ZoomResult $false $fail) }
         $share = Find-ZoomShareWindow
     }
     $sh = $share.Handle
+    Write-Log ("Zoom share window at {0},{1} size {2}x{3}." -f $share.L, $share.T, $share.Width, $share.Height)
+    Wait-UiMs 600
 
-    if (-not (Test-ZoomTargetVisible ComputerAudio $sh)) {
-        $fail = Invoke-ZoomStep -Key ShareAdvanced -Handle $sh -TimeoutSeconds 6 -Expect { Test-ZoomTargetVisible ComputerAudio $sh }
-        if ($fail) { return (New-ZoomResult $false $fail) }
-    }
+    # The steps of the recording: Other, Computer audio, the arrow beside it,
+    # Stereo (high-fidelity), Share. Each is checked by what it changes on
+    # screen, since Zoom doesn't name most of these buttons.
+    # Other: the list on the left changes to the Other tiles. Always pressed,
+    # as in the recording; if it was already on Other, nothing changes, and
+    # that's fine only when Computer audio can be seen.
+    $fail = Invoke-ZoomAutoStep -Key ShareAdvanced -Handle $sh -TimeoutSeconds 4 -ChangeArea $Script:ZoomShareListArea -ChangeMin 4
+    if ($fail -and -not ($fail -like "*didn't respond*" -and (Test-ZoomTargetVisible ComputerAudio $sh))) { return (New-ZoomResult $false $fail) }
+    Wait-UiMs 1000     # the list scrolls to the Other tiles
 
-    $fail = Invoke-ZoomStep -Key ComputerAudio -Handle $sh -TimeoutSeconds 3 -ExpectChange
+    # Computer audio: the panel on the right turns into the speaker preview.
+    $fail = Invoke-ZoomAutoStep -Key ComputerAudio -Handle $sh -TimeoutSeconds 4 -ChangeArea $Script:ZoomSharePanelArea -ChangeMin 4
     if ($fail) { return (New-ZoomResult $false $fail) }
+    Wait-UiMs 500
 
-    # The small arrow opens a menu, which may be its own Zoom window.
+    # The small arrow opens the Mono / Stereo menu, its own small Zoom window.
     # (Names in these checks must not clash with Invoke-ZoomPress's own: the
     # check runs inside it and PowerShell looks variables up through callers.)
     $windowsBeforeArrow = @(Get-ZoomAllWindows | ForEach-Object { [int64]$_.Handle })
     $Script:ZoomMenuWindow = $null
     $findMenu = {
         $newWindows = @(Get-ZoomAllWindows | Where-Object { $windowsBeforeArrow -notcontains [int64]$_.Handle })
-        foreach ($menuCandidate in (@($newWindows) + @($share))) {
-            if (Test-ZoomTargetVisible Stereo $menuCandidate.Handle) { $Script:ZoomMenuWindow = $menuCandidate; return $true }
-        }
+        if ($newWindows.Count) { $Script:ZoomMenuWindow = ($newWindows | Sort-Object { $_.Width * $_.Height } | Select-Object -First 1); return $true }
+        if (Test-ZoomTargetVisible Stereo $sh) { $Script:ZoomMenuWindow = $share; return $true }
         return $false
     }
-    $fail = Invoke-ZoomStep -Key AudioArrow -Handle $sh -TimeoutSeconds 4 -Expect $findMenu
+    $fail = Invoke-ZoomAutoStep -Key AudioArrow -Handle $sh -TimeoutSeconds 4 -Expect $findMenu
     if ($fail) { return (New-ZoomResult $false $fail) }
     $menu = $Script:ZoomMenuWindow
-    $fail = Invoke-ZoomStep -Key Stereo -Handle $menu.Handle -TimeoutSeconds 3 -Expect {
-        -not (Test-ZoomTargetVisible Stereo $menu.Handle) }
+    Wait-UiMs 300
+
+    # Stereo: the menu closes. Found by name or text in the menu, else at
+    # its fixed place in the share window.
+    $menuGone = if ($menu.Handle -ne $sh) { { -not [ZoomAuto]::Exists($menu.Handle) } } else { { -not (Test-ZoomTargetVisible Stereo $sh) } }
+    $fail = $null
+    if ($menu.Handle -ne $sh) { $fail = Invoke-ZoomAutoStep -Key Stereo -Handle $menu.Handle -NoFixed -TimeoutSeconds 3 -Expect $menuGone }
+    if ($menu.Handle -eq $sh -or ($fail -and $fail -like "*couldn't find*")) {
+        $fail = Invoke-ZoomAutoStep -Key Stereo -Handle $sh -TimeoutSeconds 3 -Expect $menuGone
+    }
     if ($fail) { return (New-ZoomResult $false $fail) }
+    Wait-UiMs 400
 
     # Never pressed twice.
-    $fail = Invoke-ZoomStep -Key ShareButton -Handle $sh -TimeoutSeconds 8 -Expect { -not [ZoomAuto]::Exists($sh) }
+    $fail = Invoke-ZoomAutoStep -Key ShareButton -Handle $sh -TimeoutSeconds 8 -Expect { -not [ZoomAuto]::Exists($sh) }
     if ($fail) { return (New-ZoomResult $false $fail) }
     if (-not (Wait-ZoomCondition { Test-ZoomSharing } 12)) {
         return (New-ZoomResult $false "Preflight pressed Share, but Zoom doesn't show that the computer audio is being shared.")
@@ -4129,8 +4163,28 @@ function Start-ZoomAudioShareAuto {
     return (New-ZoomResult $true)
 }
 
+# Parts of the share window (X,Y,W,H as fractions of it) that show a step
+# worked, measured from the recording: the list on the left, and the panel
+# on the right under the preview.
+$Script:ZoomShareListArea  = [double[]]@(0.00, 0.08, 0.75, 0.92)
+$Script:ZoomSharePanelArea = [double[]]@(0.76, 0.32, 0.24, 0.40)
+
+# Alt+S goes to the window in front, so Zoom's meeting window is brought to
+# the front first. It isn't sent unless Zoom really is in front: otherwise
+# it would land in Preflight.
 function Send-ZoomShareShortcut {
+    param([IntPtr]$Handle)
+    [void][Win32Native]::AllowSetForegroundWindow([Win32Native]::ASFW_ANY)
+    [void][Win32Native]::SetForegroundWindow($Handle)
+    Wait-UiMs 400
+    $front = [int64][Win32Native]::GetForegroundWindow()
+    if (-not (@(Get-ZoomAllWindows | ForEach-Object { [int64]$_.Handle }) -contains $front)) {
+        Write-Log "Zoom: couldn't bring Zoom's meeting window to the front, so Alt+S wasn't sent." "WARN"
+        return $false
+    }
     [System.Windows.Forms.SendKeys]::SendWait("%s")
+    Write-Log "Zoom: Alt+S sent to the meeting window."
+    return $true
 }
 
 function Test-ZoomAutomationReady {

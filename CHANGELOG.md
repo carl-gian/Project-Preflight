@@ -11,7 +11,8 @@ What changed in each version of Preflight. The newest is at the top.
   - **Share the computer audio for me**: Share, Advanced (or Other), Computer audio, Stereo (high-fidelity),
     Share, then checks that Zoom is really sharing.
   - **Text and logo search**: finds Zoom's buttons by their text (Windows OCR) or logo when Windows can't name them.
-  The share window is opened with Alt+S, or the Share button if that does nothing. Buttons are found by name
+  The share window is opened with Alt+S (Zoom brought to the front first), or the Share button if that does
+  nothing. Each share step is checked by what it changes on screen. Buttons are found by name
   first, then text, then logo, then a fixed position from Preflight.conf (defaults measured on the hall laptop).
   A button that could be in two places counts as not found. Preflight uses the button's own action, or else a real
   click with the cursor, which then goes back. While it works, Preflight moves beside Zoom so it never covers it. Anything that fails goes back to the usual questions.

@@ -114,8 +114,13 @@ Zoom's windows (at 1080p, the strip to the right of Zoom), then goes back to ful
    scaling). The defaults were measured on the hall laptop at 1080p. A fixed position is only used for clicking,
    never as proof that a button is on screen.
 
-To open the share window, Preflight first presses **Alt+S** in the meeting. Only if that doesn't open it does it
-look for the Share button. **New meeting** is clicked on its orange icon, not on its words.
+To open the share window, Preflight brings Zoom's meeting window to the front and presses **Alt+S**. Only if that
+doesn't open it does it look for the Share button. **New meeting** is clicked on its orange icon, not on its words.
+
+Sharing follows the laptop's own recording: **Other**, **Computer audio**, the small arrow, **Stereo (high-fidelity)**,
+**Share**. Zoom doesn't name most of these, so each click is checked by what it changes: the list on the left
+switches to the Other tiles; the panel on the right turns into the speaker preview; the Mono / Stereo menu opens,
+then closes; the share window goes away.
 
 If a button could be in more than one place, it counts as not found. Preflight never guesses. Pictures of Zoom are
 taken even while it's covered, and positions are corrected for 100%, 125% and 150% display scaling.
