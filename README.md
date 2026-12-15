@@ -11,8 +11,9 @@ Built for one sound desk, so anyone can set up a meeting the same way every time
 1. **Checks for updates.** If a newer version is on GitHub, it installs it and restarts. This takes a few seconds.
 2. **Welcome.** A short overview of the steps.
 3. **Zoom.** Start or join the meeting, and share the computer audio. "Show me how" plays a short video.
-   If you turn it on in Settings and save the meeting ID, Chrome starts the meeting when this laptop hosts,
-   and Preflight shares the computer audio. Chrome must be signed in to the host's Zoom account.
+   If you turn it on in Settings and save the meeting ID or invite link, Chrome opens the meeting in the Zoom
+   app (signed in as host), and Preflight shares the computer audio: Alt+S, Other, Computer audio set to
+   Stereo (high-fidelity), Share.
 4. **Equipment Check.** One question per cable, each with a photo of how it should look.
 5. **Detection.** Charger, internet, HDMI display, camera and USB audio are checked automatically. Anything
    missing says what to do.

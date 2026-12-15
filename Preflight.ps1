@@ -38,10 +38,22 @@ $Script:Config = @{
     # Host only: Chrome opens the meeting's host link and Preflight shares
     # the computer audio. Chrome must be signed in to the host's Zoom account.
     ZoomAutoStart       = $false
+    # The meeting ID, or the whole invite link (with ?pwd=) copied from Zoom.
     ZoomMeetingId       = ""
     ChromePath          = "C:\Program Files\Google\Chrome\Application\chrome.exe"
     # How long to wait for the meeting window after Chrome opens the link.
     ZoomAutoStartWaitSeconds = 90
+    # Share > Other > Computer audio > Stereo (high-fidelity) > Share.
+    # Buttons are found by name first; these are backups, measured on the
+    # 1080p laptop from the share window's top-left corner (1094 px wide).
+    ZoomShareStereo     = $true
+    ZoomSharePoints     = @{
+        OtherTab      = @{ X = 262; Y = 44 }
+        AudioArrow    = @{ X = 645; Y = 496 }
+        Stereo        = @{ X = 747; Y = 571 }
+        ComputerAudio = @{ X = 587; Y = 452 }
+        ShareButton   = @{ X = 547; Y = 733 }
+    }
     EmeetIntegMode      = $false
     EmeetPath           = "C:\Program Files\EMEET STUDIO\bin\64bit\EMEET STUDIO.exe"
     # Position/size EMEET STUDIO is moved to while its virtual camera is turned
@@ -609,6 +621,23 @@ public class Win32Native {
     public const uint WM_LBUTTONDOWN = 0x0201;
     public const uint WM_LBUTTONUP   = 0x0202;
     public const uint WM_MOUSEWHEEL  = 0x020A;
+}
+'@
+}
+
+# Real mouse clicks, for Zoom's share window.
+if (-not ([System.Management.Automation.PSTypeName]'PreflightMouse').Type) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class PreflightMouse {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X; public int Y; }
+    public const uint LEFTDOWN = 0x0002;
+    public const uint LEFTUP   = 0x0004;
 }
 '@
 }
@@ -1866,9 +1895,9 @@ $xaml = @'
                                 AutomationProperties.Name="Start the Zoom meeting for me"/>
                     </Grid>
                     <StackPanel x:Name="SetZoomMeetingIdPanel" Visibility="Collapsed" Margin="0,4,0,16">
-                      <TextBlock Text="Meeting ID" Foreground="#9AA6BE" FontSize="14" Margin="0,0,0,6"/>
+                      <TextBlock Text="Meeting ID, or the invite link with the passcode" Foreground="#9AA6BE" FontSize="14" Margin="0,0,0,6"/>
                       <TextBox x:Name="SetZoomMeetingId" Style="{StaticResource SettingsTextBox}"
-                               AutomationProperties.Name="Zoom meeting ID"/>
+                               AutomationProperties.Name="Zoom meeting ID or invite link"/>
                     </StackPanel>
                     <Border Height="1" Background="#2A3550"/>
                     <Grid MinHeight="64">
@@ -2888,9 +2917,9 @@ function Send-EmeetAutoClicks {
 }
 
 # ----- START THE ZOOM MEETING (Settings > General > Start the Zoom meeting) ---
-# Chrome opens the host link (zoom.us/s/<meeting ID>), which hands the meeting
-# to the Zoom app and starts it. Preflight then shares the computer audio:
-# Share > Advanced > Computer Audio > Share. Zoom's buttons are found by name
+# Chrome opens the meeting link (the saved invite link, or zoom.us/j/<ID>),
+# which hands the meeting to the Zoom app, signed in as host, and starts it. Preflight then shares the computer audio:
+# Share > Other > Computer audio (Stereo) > Share. Zoom's buttons are found by name
 # (UI Automation), not at fixed points. Anything that can't be confirmed goes
 # back to the normal walkthrough question for that step.
 function Get-ZoomWindow {
@@ -2925,7 +2954,19 @@ function Wait-ZoomWindow {
 }
 
 function Get-ZoomMeetingIdDigits {
-    return (([string]$Script:Config.ZoomMeetingId) -replace '\D', '')
+    $v = ([string]$Script:Config.ZoomMeetingId).Trim()
+    if ($v -match '/j/(\d+)') { return $Matches[1] }
+    return ($v -replace '\D', '')
+}
+
+# The link Chrome opens: the saved invite link, or zoom.us/j/<ID>.
+function Get-ZoomMeetingUrl {
+    $v = ([string]$Script:Config.ZoomMeetingId).Trim()
+    if ($v -match '^https://([a-z0-9-]+\.)*zoom\.us/') { return $v }
+    if ($v -match '^([a-z0-9-]+\.)*zoom\.us/')         { return "https://$v" }
+    $id = Get-ZoomMeetingIdDigits
+    if ($id.Length -ge 9) { return "https://zoom.us/j/$id" }
+    return $null
 }
 
 function Get-ChromePath {
@@ -2983,15 +3024,10 @@ function Invoke-ZoomElement {
     if ($Element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {
         Write-Log "Zoom: selecting '$name'."; $pat.Select(); return
     }
-    # Click it in its own window.
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $win = $Element
-    while ($win -and $win.Current.NativeWindowHandle -eq 0) { $win = $walker.GetParent($win) }
+    # Otherwise click its centre.
     $r = $Element.Current.BoundingRectangle
-    if ($win) {
-        Write-Log "Zoom: clicking '$name'."
-        Send-EmeetBackgroundClick -Top ([IntPtr]$win.Current.NativeWindowHandle) -X ([int]($r.X + $r.Width / 2)) -Y ([int]($r.Y + $r.Height / 2))
-    } else { Write-Log "Zoom: couldn't press '$name'." "WARN" }
+    Write-Log "Zoom: clicking '$name'."
+    Send-RealClick -X ([int]($r.X + $r.Width / 2)) -Y ([int]($r.Y + $r.Height / 2))
 }
 
 function Set-ZoomIntroStatus {
@@ -3003,10 +3039,8 @@ function Set-ZoomIntroStatus {
 function Start-ZoomMeeting {
     # Returns $true only once a meeting window is open.
     if (Get-ZoomWindow -Kind Meeting) { Write-Log "A Zoom meeting is already open."; return $true }
-    $id = Get-ZoomMeetingIdDigits
-    if ($id.Length -lt 9) { Write-Log "No meeting ID saved in Settings (ZoomMeetingId)." "WARN"; return $false }
-
-    $url = "https://zoom.us/s/$id"
+    $url = Get-ZoomMeetingUrl
+    if (-not $url) { Write-Log "No meeting ID saved in Settings (ZoomMeetingId)." "WARN"; return $false }
     Set-ZoomIntroStatus "Opening the meeting in Chrome...`n• If Chrome asks, click Open Zoom Workplace"
     $chrome = Get-ChromePath
     try {
@@ -3022,7 +3056,69 @@ function Start-ZoomMeeting {
 }
 
 function Test-ZoomSharing {
-    return [bool](Find-ZoomElement -Match '\bstop share\b|sharing computer (audio|sound)')
+    return [bool](Find-ZoomElement -Match '\bstop share\b|sharing computer (audio|sound)|my computer sound')
+}
+
+# Zoom's "Select a window or an application that you want to share" window.
+function Find-ZoomShareWindow {
+    param([int]$TimeoutSeconds = 0)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        try {
+            foreach ($root in (Get-ZoomUiaRoots)) {
+                $cur = $root.Current
+                if ($cur.Name -match 'want to share|select a window' -and -not $cur.BoundingRectangle.IsEmpty) { return $root }
+            }
+        } catch { }
+        if ((Get-Date) -ge $deadline) { break }
+        Start-Sleep -Milliseconds 500
+        [System.Windows.Forms.Application]::DoEvents()
+    } while ($true)
+    return $null
+}
+
+# First element inside one window whose name matches, or $null.
+function Find-InElement {
+    param($Root, [string]$Match, [string]$NotMatch = '^$', [int]$TopBand = 0)
+    try {
+        $top = $Root.Current.BoundingRectangle.Y
+        foreach ($el in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+            $cur = $el.Current
+            if ($TopBand -gt 0 -and ($cur.BoundingRectangle.Y - $top) -gt $TopBand) { continue }
+            if ($cur.Name -and $cur.Name -match $Match -and $cur.Name -notmatch $NotMatch -and
+                $cur.IsEnabled -and -not $cur.IsOffscreen -and -not $cur.BoundingRectangle.IsEmpty) { return $el }
+        }
+    } catch { }
+    return $null
+}
+
+# A real mouse click at a screen point (Zoom ignores posted clicks in places).
+function Send-RealClick {
+    param([int]$X, [int]$Y)
+    $old = New-Object PreflightMouse+POINT
+    [void][PreflightMouse]::GetCursorPos([ref]$old)
+    [void][PreflightMouse]::SetCursorPos($X, $Y)
+    Start-Sleep -Milliseconds 60
+    [PreflightMouse]::mouse_event([PreflightMouse]::LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 40
+    [PreflightMouse]::mouse_event([PreflightMouse]::LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 60
+    [void][PreflightMouse]::SetCursorPos($old.X, $old.Y)
+}
+
+# Press an element found by name, or click the share window at a point
+# measured from your recording (ZoomSharePoints, from the window's top-left).
+function Invoke-ShareStep {
+    param($Window, [string]$Match, [string]$NotMatch = '^$', [string]$Point, [switch]$ClickOnly, [int]$TopBand = 0)
+    $el = if ($ClickOnly) { $null } else { Find-InElement -Root $Window -Match $Match -NotMatch $NotMatch -TopBand $TopBand }
+    if ($el -and -not $ClickOnly) { Invoke-ZoomElement $el; return $true }
+    $r  = $Window.Current.BoundingRectangle
+    $pt = $Script:Config.ZoomSharePoints[$Point]
+    if (-not $pt) { Write-Log "Zoom share: '$Point' not found and no point saved for it." "WARN"; return $false }
+    $x = [int]($r.X + $pt.X); $y = [int]($r.Y + $pt.Y)
+    Write-Log "Zoom share: clicking '$Point' at $x,$y."
+    Send-RealClick -X $x -Y $y
+    return $true
 }
 
 function Share-ZoomComputerAudio {
@@ -3030,7 +3126,7 @@ function Share-ZoomComputerAudio {
     if (Test-ZoomSharing) { Write-Log "Zoom is already sharing."; return $true }
 
     # The "Join audio" pop-up sits over the meeting when it opens.
-    $joinAudio = Find-ZoomElement -Match 'join with computer audio|join audio by computer' -TimeoutSeconds 8
+    $joinAudio = Find-ZoomElement -Match 'join with computer audio|join audio by computer' -TimeoutSeconds 5
     if ($joinAudio) { Invoke-ZoomElement $joinAudio; Start-Sleep -Milliseconds 1500 }
 
     Set-ZoomIntroStatus "Sharing the computer audio..."
@@ -3040,23 +3136,39 @@ function Share-ZoomComputerAudio {
     [void][Win32Native]::SetForegroundWindow($meeting.Handle)
     Start-Sleep -Milliseconds $Script:Config.ZoomFocusSettle
 
-    $share = Find-ZoomElement -Match '^share( screen)?\b' -NotMatch 'stop|option|arrow|more|pause|new share' -TimeoutSeconds 5
-    if ($share) { Invoke-ZoomElement $share }
-    else        { Write-Log "Share button not found by name -- sending Alt+S."; [System.Windows.Forms.SendKeys]::SendWait("%s") }
-
-    $advanced = Find-ZoomElement -Match '^advanced$' -TimeoutSeconds 10
-    if (-not $advanced) { Write-Log "Zoom's share window didn't show an Advanced tab." "WARN"; return $false }
-    Invoke-ZoomElement $advanced
-    Start-Sleep -Milliseconds 800
-
-    $audio = Find-ZoomElement -Match 'computer (audio|sound)' -NotMatch 'join|stop|sharing' -TimeoutSeconds 5
-    if (-not $audio) { Write-Log "Computer Audio wasn't found under Advanced." "WARN"; return $false }
-    Invoke-ZoomElement $audio
+    # 1. Open the share window: Alt+S (a global shortcut on this laptop),
+    #    then the Share button if Alt+S did nothing.
+    [System.Windows.Forms.SendKeys]::SendWait("%s")
+    Write-Log "Zoom share: Alt+S sent."
+    $win = Find-ZoomShareWindow -TimeoutSeconds 6
+    if (-not $win) {
+        $share = Find-ZoomElement -Match '^share( screen)?\b' -NotMatch 'stop|option|arrow|more|pause|new share'
+        if ($share) { Invoke-ZoomElement $share; $win = Find-ZoomShareWindow -TimeoutSeconds 6 }
+    }
+    if (-not $win) { Write-Log "Zoom's share window didn't open." "WARN"; return $false }
+    $r = $win.Current.BoundingRectangle
+    Write-Log ("Zoom share window at {0},{1} size {2}x{3}." -f $r.X, $r.Y, $r.Width, $r.Height)
+    if ($win.Current.NativeWindowHandle) { [void][Win32Native]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) }
     Start-Sleep -Milliseconds 600
 
-    $go = Find-ZoomElement -Match '^share$' -TimeoutSeconds 5
-    if (-not $go) { Write-Log "The Share button in the share window wasn't found." "WARN"; return $false }
-    Invoke-ZoomElement $go
+    # 2. The Other tab.
+    if (-not (Invoke-ShareStep -Window $win -Match '^other$' -Point 'OtherTab' -TopBand 80)) { return $false }
+    Start-Sleep -Milliseconds 1200
+
+    # 3. Computer audio: Stereo (high-fidelity), from the arrow beside it.
+    if ($Script:Config.ZoomShareStereo) {
+        [void](Invoke-ShareStep -Window $win -Match '^$' -Point 'AudioArrow' -ClickOnly)
+        Start-Sleep -Milliseconds 800
+        $stereo = Find-ZoomElement -Match '^stereo'
+        if ($stereo) { Invoke-ZoomElement $stereo }
+        else { [void](Invoke-ShareStep -Window $win -Match '^$' -Point 'Stereo' -ClickOnly) }
+        Start-Sleep -Milliseconds 800
+    }
+
+    # 4. Select Computer audio, then 5. Share.
+    if (-not (Invoke-ShareStep -Window $win -Match '^computer\s+(audio|sound)' -NotMatch 'stop|sharing' -Point 'ComputerAudio')) { return $false }
+    Start-Sleep -Milliseconds 800
+    if (-not (Invoke-ShareStep -Window $win -Match '^share$' -Point 'ShareButton')) { return $false }
 
     $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline) {
@@ -3110,7 +3222,7 @@ function Invoke-ZoomAutoStart {
         } else {
             $Script:State.ZoomAutoFailed = $true
             $Script:zoomIntroHeading.Text = "Please start the meeting yourself"
-            $why = if ((Get-ZoomMeetingIdDigits).Length -lt 9) { "• No meeting ID is saved in Settings" } else { "• Preflight couldn't confirm that the meeting started" }
+            $why = if (-not (Get-ZoomMeetingUrl)) { "• No meeting ID is saved in Settings" } else { "• Preflight couldn't confirm that the meeting started" }
             $Script:zoomIntroSubtext.Text = "$why`n• Check Zoom, and start the meeting if it isn't open`n• Come back here once it has started"
             $Script:btnOpenZoomIntro.Content = "Open Zoom"
         }
@@ -3316,7 +3428,7 @@ function Start-PreflightFlow {
 # preference file directly to change these), or keys with their own section.
 $Script:HiddenConfigKeys = @(
     'AdminMode','TestMode','WebcamInstanceId','UsbAudioInstanceId',
-    'JwLibraryShortcut','ObsPath','M3Path','ZoomPath',
+    'JwLibraryShortcut','ObsPath','M3Path','ZoomPath','ChromePath',
     'AutoUpdate','UpdateRepo','UpdateTimeoutSec'
 )
 # Keys already covered by the General section (and Setup Wizard).
@@ -3329,7 +3441,7 @@ $Script:TechnicalConfigKeys = @(
     'UiRefreshMs','PollIntervalSec','WindowWaitSeconds','ZoomActivationWait',
     'ZoomFocusSettle','ZoomSidebarRender','FinalMessageHold','VideoErrorHold',
     'DataFolder','Layout','LayoutStandard','LayoutEmeet',
-    'EmeetVcamRect',
+    'EmeetVcamRect','ZoomSharePoints','ZoomAutoStartWaitSeconds',
     'M3ProcessNames','ZoomProcessNames','ObsProcessNames','EmeetProcessNames'
 )
 $Script:FriendlyConfigLabels = @{
@@ -4912,7 +5024,9 @@ $Script:btnSettingsSave.Add_Click({
         CongregationName    = $Script:setCongregationName.Text.Trim()
         ZoomSelfHostingMode = [bool]$Script:setZoomHosting.IsChecked
         ZoomAutoStart       = [bool]$Script:setZoomAutoStart.IsChecked
-        ZoomMeetingId       = ($Script:setZoomMeetingId.Text -replace '\D', '')
+        ZoomMeetingId       = $(
+            $t = $Script:setZoomMeetingId.Text.Trim()
+            if ($t -match 'zoom\.us/') { $t } else { $t -replace '\D', '' })
         ObsDynamicSceneMode = [bool]$Script:setObsScenes.IsChecked
         ObsSceneWeekend     = $Script:setObsSceneWeekend.Text.Trim()
         ObsSceneMidweek     = $Script:setObsSceneMidweek.Text.Trim()
