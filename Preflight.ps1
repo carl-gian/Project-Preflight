@@ -3026,8 +3026,12 @@ function Invoke-ZoomElement {
     }
     # Otherwise click its centre.
     $r = $Element.Current.BoundingRectangle
-    Write-Log "Zoom: clicking '$name'."
-    Send-RealClick -X ([int]($r.X + $r.Width / 2)) -Y ([int]($r.Y + $r.Height / 2))
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $top = $Element
+    while ($top -and $top.Current.NativeWindowHandle -eq 0) { $top = $walker.GetParent($top) }
+    if (-not $top) { Write-Log "Zoom: couldn't press '$name'." "WARN"; return }
+    Write-Log "Zoom: clicking '$name' (in the background)."
+    Send-EmeetBackgroundClick -Top ([IntPtr]$top.Current.NativeWindowHandle) -X ([int]($r.X + $r.Width / 2)) -Y ([int]($r.Y + $r.Height / 2))
 }
 
 function Set-ZoomIntroStatus {
@@ -3044,19 +3048,57 @@ function Start-ZoomMeeting {
     Set-ZoomIntroStatus "Opening the meeting in Chrome...`n• If Chrome asks, click Open Zoom Workplace"
     $chrome = Get-ChromePath
     try {
-        if ($chrome) { Start-Process -FilePath $chrome -ArgumentList $url; Write-Log "Opened the Zoom host link in Chrome." }
+        if ($chrome) {
+            # Its own minimized window, so it stays out of the way and can be closed after.
+            Start-Process -FilePath $chrome -ArgumentList @('--new-window', '--start-minimized', $url) -WindowStyle Minimized
+            Write-Log "Opened the Zoom link in Chrome (minimized)."
+        }
         else         { Start-Process $url; Write-Log "Chrome not found -- opened the Zoom host link in the default browser." "WARN" }
     } catch { Write-Log "Couldn't open the Zoom host link: $($_.Exception.Message)" "ERROR"; return $false }
 
     if (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds $Script:Config.ZoomAutoStartWaitSeconds) {
-        Write-Log "Zoom meeting started."; return $true
+        Write-Log "Zoom meeting started."
+        Close-ZoomBrowserWindows
+        return $true
     }
     Write-Log "Opened the host link, but no meeting window opened." "WARN"
     return $false
 }
 
+# Close the browser window(s) left on Zoom's "Join from Zoom Workplace app" /
+# "Launch Meeting" page. Only those windows: other browser windows stay open.
+function Close-ZoomBrowserWindows {
+    $names = @('chrome', 'msedge', 'firefox', 'brave')
+    $ids = @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    if (-not $ids.Count) { return }
+    Start-Sleep -Milliseconds 1500    # let the page finish handing over to Zoom
+    foreach ($w in @([PreflightWindows]::ForProcesses([int[]]$ids))) {
+        if ($w.Title -match 'zoom' -and $w.Title -match 'join|launch|meeting|zoom workplace|post attendee|loading') {
+            Write-Log "Closing the browser window '$($w.Title)'."
+            [void][Win32Native]::PostMessage($w.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
+        }
+    }
+}
+
+# Any sign that Zoom is sharing: a button, a banner, or a window title.
 function Test-ZoomSharing {
-    return [bool](Find-ZoomElement -Match '\bstop share\b|sharing computer (audio|sound)|my computer sound')
+    $pattern = '\bstop share\b|stop sharing|computer sound|sharing computer|you are sharing|you.re sharing|share toolbar|sharing (audio|sound)'
+    $ids = @(Get-Process -Name $Script:Config.ZoomProcessNames -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    if ($ids.Count) {
+        foreach ($w in @([PreflightWindows]::ForProcesses([int[]]$ids))) {
+            if ($w.Title -match $pattern) { Write-Log "Sharing seen in window '$($w.Title)'."; return $true }
+        }
+    }
+    try {
+        foreach ($root in (Get-ZoomUiaRoots)) {
+            if ($root.Current.Name -match $pattern) { Write-Log "Sharing seen in '$($root.Current.Name)'."; return $true }
+            foreach ($el in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                $n = $el.Current.Name
+                if ($n -and $n -match $pattern) { Write-Log "Sharing seen in '$n'."; return $true }
+            }
+        }
+    } catch { }
+    return $false
 }
 
 # Zoom's "Select a window or an application that you want to share" window.
@@ -3116,8 +3158,8 @@ function Invoke-ShareStep {
     $pt = $Script:Config.ZoomSharePoints[$Point]
     if (-not $pt) { Write-Log "Zoom share: '$Point' not found and no point saved for it." "WARN"; return $false }
     $x = [int]($r.X + $pt.X); $y = [int]($r.Y + $pt.Y)
-    Write-Log "Zoom share: clicking '$Point' at $x,$y."
-    Send-RealClick -X $x -Y $y
+    Write-Log "Zoom share: clicking '$Point' at $x,$y (in the background)."
+    Send-EmeetBackgroundClick -Top ([IntPtr]$Window.Current.NativeWindowHandle) -X $x -Y $y
     return $true
 }
 
@@ -3132,10 +3174,6 @@ function Share-ZoomComputerAudio {
     Set-ZoomIntroStatus "Sharing the computer audio..."
     $meeting = Get-ZoomWindow -Kind Meeting
     if (-not $meeting) { Write-Log "No Zoom meeting window to share in." "WARN"; return $false }
-    [void][Win32Native]::AllowSetForegroundWindow([Win32Native]::ASFW_ANY)
-    [void][Win32Native]::SetForegroundWindow($meeting.Handle)
-    Start-Sleep -Milliseconds $Script:Config.ZoomFocusSettle
-
     # 1. Open the share window: Alt+S (a global shortcut on this laptop),
     #    then the Share button if Alt+S did nothing.
     [System.Windows.Forms.SendKeys]::SendWait("%s")
@@ -3148,7 +3186,6 @@ function Share-ZoomComputerAudio {
     if (-not $win) { Write-Log "Zoom's share window didn't open." "WARN"; return $false }
     $r = $win.Current.BoundingRectangle
     Write-Log ("Zoom share window at {0},{1} size {2}x{3}." -f $r.X, $r.Y, $r.Width, $r.Height)
-    if ($win.Current.NativeWindowHandle) { [void][Win32Native]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) }
     Start-Sleep -Milliseconds 600
 
     # 2. The Other tab.
@@ -3170,12 +3207,18 @@ function Share-ZoomComputerAudio {
     Start-Sleep -Milliseconds 800
     if (-not (Invoke-ShareStep -Window $win -Match '^share$' -Point 'ShareButton')) { return $false }
 
-    $deadline = (Get-Date).AddSeconds(10)
+    $deadline = (Get-Date).AddSeconds(12)
     while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 800
         if (Test-ZoomSharing) { Write-Log "Zoom is sharing the computer audio."; return $true }
-        Start-Sleep -Milliseconds 700
     }
-    Write-Log "Pressed Share, but Zoom doesn't show that it is sharing." "WARN"
+    # The share window closes when Share goes through, even when Zoom names
+    # nothing "sharing" that Windows can read.
+    if (-not (Find-ZoomShareWindow)) {
+        Write-Log "The share window closed after Share, so the computer audio is being shared."
+        return $true
+    }
+    Write-Log "Pressed Share, but the share window is still open." "WARN"
     return $false
 }
 
@@ -3202,7 +3245,8 @@ function Show-ZoomIntro {
 
 function Invoke-ZoomAutoStart {
     $Script:btnOpenZoomIntro.IsEnabled = $false
-    $Script:window.Topmost = $false
+    # Preflight stays in front while Chrome and Zoom work behind it.
+    $Script:window.Topmost = $true
     try {
         $ok = $false
         try { $ok = [bool](Start-ZoomMeeting) } catch { Write-Log "Starting the Zoom meeting failed: $($_.Exception.Message)" "ERROR" }

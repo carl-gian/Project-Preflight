@@ -11,6 +11,8 @@ What changed in each version of Preflight. The newest is at the top.
   the Zoom app, signed in as host. Preflight then shares the computer audio: Alt+S, Other, Computer audio set to
   Stereo (high-fidelity), Share. Once Zoom shows it is sharing, both Zoom questions are skipped. Anything Preflight
   can't confirm goes back to the usual question for that step.
+  It all happens behind Preflight: Chrome opens minimized, its Zoom page is closed once the meeting starts, and
+  Zoom's buttons are pressed without moving the mouse.
 
 ## [5.6.4] - 2026-12-01
 
