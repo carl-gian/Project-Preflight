@@ -667,7 +667,7 @@ public class PreflightWindows {
 }
 
 # Zoom automation helper: window pictures, UI Automation, logo matching and
-# phantom clicks (see "ZOOM AUTOMATION"). If it can't load, Preflight still
+# cursor clicks (see "ZOOM AUTOMATION"). If it can't load, Preflight still
 # runs and the Zoom automation switches fall back to the walkthrough.
 $Script:ZoomAutoAvailable = $false
 try {
@@ -884,7 +884,7 @@ public class ZFind {
 }
 
 // Everything Zoom automation needs from Windows: window lists and pictures,
-// UI Automation, and phantom clicks. All positions are physical pixels: the
+// UI Automation, and cursor clicks. All positions are physical pixels: the
 // calls that read or convert positions switch the thread to per-monitor DPI
 // awareness, so 100%, 125% and 150% scaling all give the same answers.
 public static class ZoomAuto {
@@ -908,6 +908,11 @@ public static class ZoomAuto {
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
 
     const uint GW_OWNER = 4;
     const uint CWP_SKIPINVISIBLE = 1, CWP_SKIPDISABLED = 2, CWP_SKIPTRANSPARENT = 4;
@@ -1170,31 +1175,30 @@ public static class ZoomAuto {
         });
     }
 
-    // ----- Phantom clicks ------------------------------------------------------------
-    // Posts a left click to the child window under a physical screen point,
-    // in that child's own coordinates. The real mouse doesn't move, and
-    // nothing is activated or focused.
-    public static string PhantomClick(IntPtr top, int sx, int sy) {
+    // ----- Cursor clicks --------------------------------------------------------------
+    // A real click with the cursor at a physical screen point; the cursor
+    // then goes back. Only when the window under the point belongs to the
+    // same process as `top`, so never on Preflight or anything covering
+    // Zoom. Returns "" when it didn't click.
+    public static string CursorClick(IntPtr top, int sx, int sy) {
         IntPtr old = EnterPhysical();
         try {
-            POINT screen; screen.X = sx; screen.Y = sy;
-            IntPtr target = top;
-            for (int depth = 0; depth < 16; depth++) {
-                POINT c = screen;
-                ScreenToClient(target, ref c);
-                IntPtr child = ChildWindowFromPointEx(target, c, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
-                if (child == IntPtr.Zero || child == target) break;
-                target = child;
-            }
-            POINT cl = screen;
-            ScreenToClient(target, ref cl);
-            IntPtr lp = new IntPtr((cl.Y << 16) | (cl.X & 0xFFFF));
-            PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, lp);
-            System.Threading.Thread.Sleep(30);
-            PostMessage(target, WM_LBUTTONDOWN, new IntPtr(1), lp);
+            POINT p; p.X = sx; p.Y = sy;
+            IntPtr under = WindowFromPoint(p);
+            IntPtr root = under == IntPtr.Zero ? IntPtr.Zero : GetAncestor(under, 2);   // GA_ROOT
+            uint want, got = 0;
+            GetWindowThreadProcessId(top, out want);
+            if (root != IntPtr.Zero) GetWindowThreadProcessId(root, out got);
+            if (root == IntPtr.Zero || got != want) return "";
+            POINT back; GetCursorPos(out back);
+            SetCursorPos(sx, sy);
+            System.Threading.Thread.Sleep(80);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);   // left down
             System.Threading.Thread.Sleep(60);
-            PostMessage(target, WM_LBUTTONUP, IntPtr.Zero, lp);
-            return string.Format("window 0x{0:X} at {1},{2}", target.ToInt64(), cl.X, cl.Y);
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);   // left up
+            System.Threading.Thread.Sleep(80);
+            SetCursorPos(back.X, back.Y);
+            return string.Format("cursor at {0},{1} on window 0x{2:X}", sx, sy, under.ToInt64());
         } finally { Leave(old); }
     }
 
@@ -2425,7 +2429,7 @@ $xaml = @'
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                       <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
                         <TextBlock Text="Share the computer audio for me" Foreground="#E8EDF6" FontSize="16"/>
-                        <TextBlock Text="In the meeting, Preflight presses Share, Advanced, Computer audio, Stereo (high-fidelity) and Share, without moving the mouse" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
+                        <TextBlock Text="In the meeting, Preflight presses Share, Advanced, Computer audio, Stereo (high-fidelity) and Share. The mouse may move briefly" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
                       </StackPanel>
                       <CheckBox x:Name="SetZoomAutoShare" Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" VerticalAlignment="Center"
                                 AutomationProperties.Name="Share the computer audio for me"/>
@@ -2444,7 +2448,7 @@ $xaml = @'
                       <StackPanel Orientation="Horizontal">
                         <Button x:Name="BtnZoomTestSearch" Content="Test Zoom search" Style="{StaticResource BtnShowHow}" Margin="0,0,12,0"
                                 ToolTip="Clicks nothing. Lists the Zoom buttons Preflight can find right now, and how."/>
-                        <Button x:Name="BtnZoomTestClick" Content="Test background click" Style="{StaticResource BtnShowHow}"
+                        <Button x:Name="BtnZoomTestClick" Content="Test click" Style="{StaticResource BtnShowHow}"
                                 ToolTip="Opens and closes the small menu beside New meeting. Doesn't start a meeting."/>
                       </StackPanel>
                       <TextBox x:Name="ZoomTestResult" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="320"
@@ -3490,11 +3494,11 @@ function Send-EmeetAutoClicks {
 # More than one possible match counts as not found: Preflight never guesses.
 # Pictures come from PrintWindow, so Zoom can stay behind Preflight.
 #
-# Clicking (Invoke-ZoomPress) never moves the mouse, takes focus or brings
-# Zoom forward:
+# Clicking (Invoke-ZoomPress):
 #   1. the button's own action, through UI Automation (when that found it)
-#   2. a phantom click: mouse messages posted to the child window under the
-#      button, like the EMEET V-CAM clicks
+#   2. a real click with the cursor, which then goes back where it was --
+#      only where the spot shows Zoom. Preflight moves beside Zoom
+#      (Clear-ZoomArea) so it never covers it.
 # The second is tried only when the first certainly did nothing, so nothing
 # is ever pressed twice. Each step checks for its result, with a time limit.
 # Anything that fails stops the sequence and goes back to the walkthrough.
@@ -3880,7 +3884,7 @@ function Get-ZoomChange {
 }
 
 # Presses a found button: its UI Automation action, then -- only if that
-# certainly did nothing -- a phantom click. $Expect says whether it worked.
+# certainly did nothing -- a cursor click. $Expect says whether it worked.
 function Invoke-ZoomPress {
     param($Hit, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange)
     $t = $Script:ZoomTargets[$Hit.Key]
@@ -3903,14 +3907,59 @@ function Invoke-ZoomPress {
                 if ($changed -or -not $before) {
                     return [pscustomobject]@{ Ok = $false; Method = "UI Automation ($how)"; Why = "Zoom changed, but not as expected, so Preflight stopped rather than press again" }
                 }
-                Write-Log "Zoom: the UI Automation press did nothing, so a phantom click is next."
-            } else { Write-Log "Zoom: $($Hit.Label) has no UI Automation action, so a phantom click is used." }
+                Write-Log "Zoom: the UI Automation press did nothing, so a cursor click is next."
+            } else { Write-Log "Zoom: $($Hit.Label) has no UI Automation action, so the cursor clicks it." }
         }
-        $where = [ZoomAuto]::PhantomClick($Hit.Handle, $Hit.X, $Hit.Y)
-        Write-Log "Zoom: phantom click on $($Hit.Label) ($where)."
-        if (Wait-ZoomCondition $worked $TimeoutSeconds) { return [pscustomobject]@{ Ok = $true; Method = "phantom click"; Why = '' } }
-        return [pscustomobject]@{ Ok = $false; Method = "phantom click"; Why = "Zoom didn't respond to the click" }
+        $where = [ZoomAuto]::CursorClick($Hit.Handle, $Hit.X, $Hit.Y)
+        if (-not $where) {
+            return [pscustomobject]@{ Ok = $false; Method = "cursor click"; Why = "something was covering it on screen, so it wasn't clicked" }
+        }
+        Write-Log "Zoom: clicked $($Hit.Label) with the cursor ($where)."
+        if (Wait-ZoomCondition $worked $TimeoutSeconds) { return [pscustomobject]@{ Ok = $true; Method = "cursor click"; Why = '' } }
+        return [pscustomobject]@{ Ok = $false; Method = "cursor click"; Why = "Zoom didn't respond to the click" }
     } finally { if ($before) { $before.Dispose() } }
+}
+
+# ----- Keeping Preflight off Zoom ---------------------------------------------------
+# While Zoom automation runs, Preflight isn't on top and sits only in the
+# free space beside Zoom's windows (at 1080p, the strip right of Zoom), so it
+# never covers Zoom. Restore-PreflightWindow puts it back afterwards.
+$Script:PreflightSavedBounds = $null
+function Clear-ZoomArea {
+    $Script:window.Topmost = $false
+    $zoom = @(Get-ZoomAllWindows | Where-Object { $_.Width -ge 60 -and $_.Height -ge 30 })
+    if (-not $zoom.Count) { return }
+    if (-not $Script:PreflightSavedBounds) {
+        $Script:PreflightSavedBounds = @{ L = $Script:window.Left; T = $Script:window.Top; W = $Script:window.Width; H = $Script:window.Height }
+    }
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    # Zoom's positions are physical pixels; Preflight's are WPF units. Work
+    # out the ratio from Preflight's own window, so any scaling is right.
+    $me = (New-Object System.Windows.Interop.WindowInteropHelper($Script:window)).Handle
+    $mine = [ZoomAuto]::PhysicalRect($me)
+    $ratio = if ($Script:window.ActualWidth -gt 0) { ($mine[2] - $mine[0]) / $Script:window.ActualWidth } else { 1 }
+    if ($ratio -le 0) { $ratio = 1 }
+    $right = ($zoom | ForEach-Object { $_.R } | Measure-Object -Maximum).Maximum
+    $left  = $Script:window.Left + ($right - $mine[0]) / $ratio
+    $left  = [Math]::Max($wa.Left, $left)
+    $width = $wa.Right - $left
+    if ($width -lt 360) {
+        Write-Log "No room beside Zoom for Preflight ($([int]$width) wide), so it stays where it is, behind Zoom." "WARN"
+        return
+    }
+    if ([Math]::Abs($Script:window.Left - $left) -gt 1 -or [Math]::Abs($Script:window.Width - $width) -gt 1) {
+        $Script:window.Left = $left; $Script:window.Top = $wa.Top
+        $Script:window.Width = $width; $Script:window.Height = $wa.Height
+        Write-Log ("Preflight moved beside Zoom: {0:0},{1:0} {2:0}x{3:0}." -f $left, $wa.Top, $width, $wa.Height)
+        Wait-UiMs 150
+    }
+}
+
+function Restore-PreflightWindow {
+    $b = $Script:PreflightSavedBounds
+    if (-not $b) { return }
+    $Script:window.Left = $b.L; $Script:window.Top = $b.T; $Script:window.Width = $b.W; $Script:window.Height = $b.H
+    $Script:PreflightSavedBounds = $null
 }
 
 # ----- Sequences -------------------------------------------------------------------------
@@ -3925,6 +3974,7 @@ function New-ZoomResult {
 function Invoke-ZoomStep {
     param([string]$Key, [IntPtr]$Handle, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange)
     $label = $Script:ZoomTargets[$Key].Label
+    Clear-ZoomArea
     $cache = @{}
     try { $hit = Find-ZoomTarget -Key $Key -Handle $Handle -Cache $cache } finally { Clear-ZoomCache $cache }
     if (-not $hit.Found) { return "Preflight couldn't find $label in Zoom." }
@@ -4088,7 +4138,7 @@ function Show-ZoomIntro {
 
 function Invoke-ZoomAutoStart {
     $Script:btnOpenZoomIntro.IsEnabled = $false
-    $Script:window.Topmost = $true      # Preflight stays in front; Zoom works behind it
+    Clear-ZoomArea      # Preflight steps beside Zoom, never over it
     $Script:ZoomStatusSink = { param($m) Set-ZoomIntroStatus $m }
     try {
         $r = if (Test-ZoomAutomationReady) {
@@ -4123,6 +4173,7 @@ function Invoke-ZoomAutoStart {
     } finally {
         $Script:ZoomStatusSink = $null
         $Script:btnOpenZoomIntro.IsEnabled = $true
+        Restore-PreflightWindow
     }
 }
 
@@ -4131,7 +4182,7 @@ function Invoke-ZoomAutoStart {
 function Invoke-ZoomAutoShareOnQuestion {
     $Script:State.ZoomShareTried = $true
     $Script:btnYes.IsEnabled = $false
-    $Script:window.Topmost = $true
+    Clear-ZoomArea
     $Script:questionSubtext.Text = "Preflight is sharing the computer audio in Zoom. Please wait..."
     $Script:ZoomStatusSink = { param($m) $Script:questionSubtext.Text = $m; $Script:window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render) }
     try {
@@ -4141,7 +4192,7 @@ function Invoke-ZoomAutoShareOnQuestion {
     } finally {
         $Script:ZoomStatusSink = $null
         $Script:btnYes.IsEnabled = $true
-        $Script:window.Topmost = $false
+        Restore-PreflightWindow
     }
     if ($s.Ok) {
         $Script:State.ZoomAudioShared = $true
@@ -4158,7 +4209,7 @@ function Show-ZoomShareFailure {
     }
 }
 
-# ----- Settings: Test Zoom search / Test background click -----------------------------------
+# ----- Settings: Test Zoom search / Test click -----------------------------------
 function Set-ZoomTestResult {
     param([string]$Text)
     $Script:zoomTestResult.Visibility = 'Visible'
@@ -4183,6 +4234,7 @@ function Invoke-ZoomSearchTest {
     $Script:btnZoomTestSearch.IsEnabled = $false; $Script:btnZoomTestClick.IsEnabled = $false
     try {
         Set-ZoomTestResult "Searching Zoom's windows. This clicks nothing..."
+        Clear-ZoomArea
         $windows = @(Get-ZoomAllWindows | Where-Object { $_.Width -ge 60 -and $_.Height -ge 30 })
         if (-not $windows.Count) { Set-ZoomTestResult "Zoom isn't open, so there's nothing to search. Open Zoom and try again."; return }
         $dir = Join-Path $Script:ConfigDir ("Zoom search test\" + (Get-Date -Format 'yyyy-MM-dd HHmmss'))
@@ -4228,10 +4280,10 @@ function Invoke-ZoomSearchTest {
     } catch {
         Set-ZoomTestResult "The test stopped: $($_.Exception.Message)"
         Write-Log "Zoom search test failed: $($_.Exception.Message)" "ERROR"
-    } finally { $Script:btnZoomTestSearch.IsEnabled = $true; $Script:btnZoomTestClick.IsEnabled = $true }
+    } finally { Restore-PreflightWindow; $Script:btnZoomTestSearch.IsEnabled = $true; $Script:btnZoomTestClick.IsEnabled = $true }
 }
 
-# Opens the small menu beside New meeting with a background click, reports
+# Opens the small menu beside New meeting with one click, reports
 # the method that worked, and closes the menu. Never starts a meeting.
 function Invoke-ZoomClickTest {
     if (-not (Test-ZoomAutomationReady)) { Set-ZoomTestResult "Zoom automation isn't available on this laptop: its helper didn't load. The log says why."; return }
@@ -4242,6 +4294,7 @@ function Invoke-ZoomClickTest {
         if (-not $zoomHome) { Set-ZoomTestResult "Zoom's home screen isn't open. Open Zoom (not in a meeting) and try again. Nothing was clicked."; return }
         Set-ZoomPlace $zoomHome.Handle $Script:Config.ZoomStartRect
         Wait-UiMs 1500
+        Clear-ZoomArea
         Set-ZoomTestResult "Looking for the small arrow beside New meeting..."
         # Only by name, logo or a saved position: a position worked out from the
         # text could land on New meeting itself.
@@ -4252,7 +4305,7 @@ function Invoke-ZoomClickTest {
             Set-ZoomTestResult "The arrow was found on top of New meeting itself, so nothing was clicked (it could start a meeting)."; return
         }
         $windowsBeforeTest = @(Get-ZoomAllWindows | ForEach-Object { [int64]$_.Handle })
-        Set-ZoomTestResult "Opening the menu with a background click..."
+        Set-ZoomTestResult "Opening the menu..."
         $r = Invoke-ZoomPress -Hit $arrow -TimeoutSeconds 4 -Expect {
             @(Get-ZoomAllWindows | Where-Object { $windowsBeforeTest -notcontains [int64]$_.Handle }).Count -gt 0 }
         $new = @(Get-ZoomAllWindows | Where-Object { $windowsBeforeTest -notcontains [int64]$_.Handle })
@@ -4264,7 +4317,6 @@ function Invoke-ZoomClickTest {
         if ($r.Ok) { $lines += "Opened the menu with: $($r.Method)." } else { $lines += "Neither method opened the menu: $($r.Why)." }
         if ($new.Count) { $lines += $(if ($left.Count) { "The menu is still open: press Esc in Zoom to close it." } else { "Closed the menu again." }) }
         if ($meetingNow) { $lines += "Warning: a Zoom meeting window is open. Check Zoom." }
-        $lines += "The mouse didn't move."
         Set-ZoomTestResult ($lines -join "`r`n")
         Write-Log ("Zoom click test: " + ($lines -join ' '))
     } catch {
@@ -4272,6 +4324,7 @@ function Invoke-ZoomClickTest {
         Write-Log "Zoom click test failed: $($_.Exception.Message)" "ERROR"
     } finally {
         Clear-ZoomCache $cache
+        Restore-PreflightWindow
         $Script:btnZoomTestSearch.IsEnabled = $true; $Script:btnZoomTestClick.IsEnabled = $true
     }
 }
@@ -6050,9 +6103,9 @@ $Script:btnZoomTestSearch.Add_Click({ Invoke-ZoomSearchTest })
 $Script:btnZoomTestClick.Add_Click({
     # The pop-up sits under Settings by default, so lift it for this one.
     [System.Windows.Controls.Panel]::SetZIndex($Script:confirmActionOverlay, 300)
-    Show-ConfirmAction -Header "Test a background click on Zoom?" -Bullets @(
+    Show-ConfirmAction -Header "Test a click on Zoom?" -Bullets @(
         "Preflight opens the small menu beside New meeting on Zoom's home screen, then closes it.",
-        "It doesn't start a meeting or share anything, and the mouse doesn't move.",
+        "It doesn't start a meeting or share anything. The mouse may move briefly, then goes back.",
         "Zoom must be open on its home screen, not in a meeting.") `
         -OnConfirm { [System.Windows.Controls.Panel]::SetZIndex($Script:confirmActionOverlay, 180); Invoke-ZoomClickTest } `
         -OnCancel  { [System.Windows.Controls.Panel]::SetZIndex($Script:confirmActionOverlay, 180) }
