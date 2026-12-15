@@ -47,8 +47,17 @@ $Script:Config = @{
     # from the top-left of the window it's in, in pixels at 100% scaling.
     # Names: NewMeeting, NewMeetingArrow, ShareToolbar, ShareAdvanced,
     # ComputerAudio, AudioArrow, Stereo, ShareButton.
-    # e.g. ZoomPoints = @{ NewMeeting = @{ X = 437; Y = 279 } }
-    ZoomPoints          = @{}
+    # The defaults were measured on the 1080p laptop: New meeting from the
+    # operator's screenshot (home window), the rest from their full-screen
+    # recording, inside the share window (the build that shared the audio).
+    ZoomPoints          = @{
+        NewMeeting    = @{ X = 437; Y = 279 }
+        ShareAdvanced = @{ X = 262; Y = 44 }
+        ComputerAudio = @{ X = 587; Y = 452 }
+        AudioArrow    = @{ X = 645; Y = 496 }
+        Stereo        = @{ X = 747; Y = 571 }
+        ShareButton   = @{ X = 547; Y = 733 }
+    }
     ZoomLogoMinScore    = 0.85      # 0..1: how closely a logo must match
     EmeetIntegMode      = $false
     EmeetPath           = "C:\Program Files\EMEET STUDIO\bin\64bit\EMEET STUDIO.exe"
@@ -3506,9 +3515,13 @@ function Send-EmeetAutoClicks {
 # What each button is called, looks like and where it sits. Uia and Text are
 # regular expressions (Text is matched lower-case, against whole words read
 # by OCR). Region is part of the window, as fractions. Anchor: a position
-# next to another button that was found, in pixels at 100% scaling.
+# next to another button's text (or, without text, the button itself), in
+# pixels at 100% scaling.
 $Script:ZoomTargets = [ordered]@{
-    NewMeeting      = @{ Label = "New meeting";                     Uia = '^new meeting$';                 Text = @('^new meeting$');                  Icon = 'new-meeting' }
+    # ClickDY: found by name or text, click this far below (negative: above)
+    # the label, at 100% scaling. New meeting's label sits under its icon.
+    NewMeeting      = @{ Label = "New meeting";                     Uia = '^new meeting$';                 Text = @('^new meeting$');                  Icon = 'new-meeting'
+                         ClickDY = -45 }
     NewMeetingArrow = @{ Label = "the small arrow beside New meeting"; Uia = '^(more options for new meeting|new meeting (options|menu|arrow|dropdown))$'; Icon = 'new-meeting-arrow'
                          Anchor = @{ Target = 'NewMeeting'; DX = 14; DY = 0 } }
     ShareToolbar    = @{ Label = "Share";                           Uia = '^share( screen)?$'; UiaNot = 'stop|option|arrow|more|pause'; Text = @('^share$'); Icon = 'share'
@@ -3774,7 +3787,7 @@ function New-ZoomHit {
 # screen position in physical pixels) or Found = $false with Why. -All runs
 # every method and lists each in Attempts (for the Settings test).
 function Find-ZoomTarget {
-    param([string]$Key, [IntPtr]$Handle, [hashtable]$Cache = @{}, [switch]$All, [switch]$Smart, [switch]$NoAnchor, [switch]$Quiet)
+    param([string]$Key, [IntPtr]$Handle, [hashtable]$Cache = @{}, [switch]$All, [switch]$Smart, [switch]$NoAnchor, [switch]$Quiet, [switch]$NoShift, [switch]$NoFixed)
     $t = $Script:ZoomTargets[$Key]
     $rect = [ZoomAuto]::PhysicalRect($Handle)
     $ww = $rect[2] - $rect[0]; $wh = $rect[3] - $rect[1]
@@ -3825,7 +3838,10 @@ function Find-ZoomTarget {
             }
         }
         if ($t.Anchor -and -not $NoAnchor -and ($All -or -not $first)) {
-            $a = Find-ZoomTarget -Key $t.Anchor.Target -Handle $Handle -Cache $Cache -Smart:$useSmart -Quiet
+            $a = Find-ZoomTarget -Key $t.Anchor.Target -Handle $Handle -Cache $Cache -Smart:$useSmart -Quiet -All -NoShift
+            # The words line up with the arrow better than the button's box does.
+            $aText = @($a.Attempts | Where-Object { $_.Method -eq 'text' -and $_.Hit } | ForEach-Object { $_.Hit }) | Select-Object -First 1
+            if ($aText) { $a = $aText }
             if ($a.Found) {
                 $x = $a.L + $a.W + $t.Anchor.DX * $scale
                 $y = $a.Y + $t.Anchor.DY * $scale
@@ -3850,7 +3866,8 @@ function Find-ZoomTarget {
     }
 
     # 4. Fixed position from Preflight.conf (from the window's top-left, at 100%).
-    if ($All -or -not $first) {
+    # Never with -NoFixed: a fixed position doesn't show the button is there.
+    if (-not $NoFixed -and ($All -or -not $first)) {
         $pt = if ($Script:Config.ZoomPoints) { $Script:Config.ZoomPoints[$Key] } else { $null }
         if ($pt) {
             $x = $rect[0] + $pt.X * $scale; $y = $rect[1] + $pt.Y * $scale
@@ -3860,6 +3877,12 @@ function Find-ZoomTarget {
 
     $why = (@($attempts | Where-Object { -not $_.Hit } | ForEach-Object { "$($_.Method): $($_.Why)" }) -join '; ')
     if ($first) {
+        if ($t.ClickDY -and -not $NoShift -and $first.Method -match '^(name|text)') {
+            $first = $first.PSObject.Copy()
+            $dy = [int][Math]::Round($t.ClickDY * $scale)
+            $first.T += $dy; $first.Y += $dy
+            $first.Method = "$($first.Method), clicked $([Math]::Abs($t.ClickDY)) px $(if ($t.ClickDY -lt 0) { 'above' } else { 'below' })"
+        }
         $first.Attempts = @($attempts)
         if (-not $Quiet) { Write-Log ("Zoom: found {0} by {1} at {2},{3}{4}." -f $first.Label, $first.Method, $first.X, $first.Y, $(if ($first.Method -eq 'logo') { " (score {0:0.00})" -f $first.Score } else { "" })) }
         return $first
@@ -3988,7 +4011,8 @@ function Test-ZoomTargetVisible {
     param([string]$Key, [IntPtr]$Handle)
     if (-not [ZoomAuto]::Exists($Handle)) { return $false }
     $cache = @{}
-    try { return [bool](Find-ZoomTarget -Key $Key -Handle $Handle -Cache $cache -Quiet).Found } finally { Clear-ZoomCache $cache }
+    # Only what's really on screen counts, so no fixed positions here.
+    try { return [bool](Find-ZoomTarget -Key $Key -Handle $Handle -Cache $cache -Quiet -NoFixed).Found } finally { Clear-ZoomCache $cache }
 }
 
 function Set-ZoomStatus {
@@ -4055,6 +4079,13 @@ function Start-ZoomAudioShareAuto {
 
     $share = Find-ZoomShareWindow
     if (-not $share) {
+        # Alt+S: set on the laptop as a global Zoom shortcut for sharing.
+        Send-ZoomShareShortcut
+        if (Wait-ZoomCondition { [bool](Find-ZoomShareWindow) } 5) { Write-Log "Zoom: Alt+S opened the share window." }
+        else { Write-Log "Zoom: Alt+S didn't open the share window, so Preflight presses Share." }
+        $share = Find-ZoomShareWindow
+    }
+    if (-not $share) {
         $fail = Invoke-ZoomStep -Key ShareToolbar -Handle $meeting.Handle -TimeoutSeconds 8 -Expect { [bool](Find-ZoomShareWindow) }
         if ($fail) { return (New-ZoomResult $false $fail) }
         $share = Find-ZoomShareWindow
@@ -4096,6 +4127,10 @@ function Start-ZoomAudioShareAuto {
     }
     Write-Log "Zoom is sharing the computer audio."
     return (New-ZoomResult $true)
+}
+
+function Send-ZoomShareShortcut {
+    [System.Windows.Forms.SendKeys]::SendWait("%s")
 }
 
 function Test-ZoomAutomationReady {
@@ -4261,7 +4296,7 @@ function Invoke-ZoomSearchTest {
                     $r = Find-ZoomTarget -Key $key -Handle $w.Handle -Cache $cache -All -Smart -Quiet
                     $hits = @($r.Attempts | Where-Object { $_.Hit })
                     if (-not $hits.Count) { continue }
-                    [void]$out.Add("   $($Script:ZoomTargets[$key].Label):")
+                    [void]$out.Add("   $($Script:ZoomTargets[$key].Label):  would click at $($r.X),$($r.Y)")
                     foreach ($a in $r.Attempts) {
                         if ($a.Hit) {
                             $score = if ($a.Method -eq 'logo') { "  score {0:0.00}" -f $a.Hit.Score } else { "" }
@@ -4296,13 +4331,14 @@ function Invoke-ZoomClickTest {
         Wait-UiMs 1500
         Clear-ZoomArea
         Set-ZoomTestResult "Looking for the small arrow beside New meeting..."
-        # Only by name, logo or a saved position: a position worked out from the
-        # text could land on New meeting itself.
-        $arrow = Find-ZoomTarget -Key NewMeetingArrow -Handle $zoomHome.Handle -Cache $cache -Smart -NoAnchor
-        if (-not $arrow.Found) { Set-ZoomTestResult "Couldn't find the small arrow beside New meeting by its name, a saved logo or a fixed position, so nothing was clicked.`r`n$($arrow.Why)"; return }
-        $nm = Find-ZoomTarget -Key NewMeeting -Handle $zoomHome.Handle -Cache $cache -Smart -Quiet
-        if ($nm.Found -and $arrow.X -ge $nm.L - 2 -and $arrow.X -le $nm.L + $nm.W + 2 -and $arrow.Y -ge $nm.T - 2 -and $arrow.Y -le $nm.T + $nm.H + 2) {
-            Set-ZoomTestResult "The arrow was found on top of New meeting itself, so nothing was clicked (it could start a meeting)."; return
+        $arrow = Find-ZoomTarget -Key NewMeetingArrow -Handle $zoomHome.Handle -Cache $cache -Smart
+        if (-not $arrow.Found) { Set-ZoomTestResult "Couldn't find the small arrow beside New meeting, so nothing was clicked.`r`n$($arrow.Why)"; return }
+        # Never click on the words "New meeting" themselves: that could start a meeting.
+        $nm = Find-ZoomTarget -Key NewMeeting -Handle $zoomHome.Handle -Cache $cache -Smart -Quiet -All -NoShift
+        foreach ($box in @($nm.Attempts | Where-Object { $_.Method -eq 'text' -and $_.Hit } | ForEach-Object { $_.Hit })) {
+            if ($arrow.X -ge $box.L - 4 -and $arrow.X -le $box.L + $box.W + 4 -and $arrow.Y -ge $box.T - 4 -and $arrow.Y -le $box.T + $box.H + 4) {
+                Set-ZoomTestResult "The arrow's position is on the words New meeting, so nothing was clicked (it could start a meeting)."; return
+            }
         }
         $windowsBeforeTest = @(Get-ZoomAllWindows | ForEach-Object { [int64]$_.Handle })
         Set-ZoomTestResult "Opening the menu..."

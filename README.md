@@ -110,8 +110,12 @@ Zoom's windows (at 1080p, the strip to the right of Zoom), then goes back to ful
 2. Its text, read by Windows' own OCR. Nothing to install. Skipped if Windows has no English OCR language.
 3. Its logo, compared with the small pictures in `media/zoom-icons/` (see the README there). Small differences in
    size and colour are allowed; it has to reach a minimum score (`ZoomLogoMinScore`, 0.85).
-4. A fixed position from `Preflight.conf`, only if one is set (`ZoomPoints`, measured from the top-left of the
-   window at 100% scaling).
+4. A fixed position from `Preflight.conf` (`ZoomPoints`, measured from the top-left of the window at 100%
+   scaling). The defaults were measured on the hall laptop at 1080p. A fixed position is only used for clicking,
+   never as proof that a button is on screen.
+
+To open the share window, Preflight first presses **Alt+S** in the meeting. Only if that doesn't open it does it
+look for the Share button. **New meeting** is clicked on its orange icon, not on its words.
 
 If a button could be in more than one place, it counts as not found. Preflight never guesses. Pictures of Zoom are
 taken even while it's covered, and positions are corrected for 100%, 125% and 150% display scaling.
