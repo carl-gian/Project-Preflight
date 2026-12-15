@@ -2,6 +2,16 @@
 
 What changed in each version of Preflight. The newest is at the top.
 
+## [5.6.5] - 2026-12-15
+
+### Added
+
+- **Settings → General: Start the Zoom meeting for me** (off unless you turn it on, host only). Save the meeting ID,
+  or better, the whole invite link with the passcode. Start meeting opens it in Chrome, which starts the meeting in
+  the Zoom app, signed in as host. Preflight then shares the computer audio: Alt+S, Other, Computer audio set to
+  Stereo (high-fidelity), Share. Once Zoom shows it is sharing, both Zoom questions are skipped. Anything Preflight
+  can't confirm goes back to the usual question for that step.
+
 ## [5.6.4] - 2026-12-01
 
 ### Changed
