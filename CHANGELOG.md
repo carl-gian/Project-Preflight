@@ -12,9 +12,9 @@ What changed in each version of Preflight. The newest is at the top.
     Share, then checks that Zoom is really sharing.
   - **Text and logo search**: finds Zoom's buttons by their text (Windows OCR) or logo when Windows can't name them.
   Buttons are found by name first, then text, then logo, then a fixed position from Preflight.conf if one is set.
-  A button that could be in two places counts as not found. The mouse never moves: Preflight uses the button's own
-  action, or a click posted straight to Zoom. Anything that fails goes back to the usual questions.
-- **Test Zoom search** and **Test background click** in Settings, to see what Preflight finds and how it clicks.
+  A button that could be in two places counts as not found. Preflight uses the button's own action, or else a real
+  click with the cursor, which then goes back. While it works, Preflight moves beside Zoom so it never covers it. Anything that fails goes back to the usual questions.
+- **Test Zoom search** and **Test click** in Settings, to see what Preflight finds and how it clicks.
 
 ## [5.6.4] - 2026-12-01
 

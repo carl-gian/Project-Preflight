@@ -101,7 +101,8 @@ Three switches in **Settings → General**, each off unless you turn it on:
 | Share the computer audio for me | In the meeting: **Share → Advanced → Computer audio → small arrow → Stereo (high-fidelity) → Share**, then checks that Zoom really is sharing. Newer Zoom calls the Advanced tab **Other**; either is accepted |
 | Text and logo search | Lets Preflight find a button by reading its text, or by matching its logo, when Windows can't name it. A little slower |
 
-**Nothing moves the mouse, takes the keyboard or brings Zoom to the front.** Zoom can stay behind Preflight.
+**Preflight never covers Zoom while it works.** It stops staying on top and moves into the free space beside
+Zoom's windows (at 1080p, the strip to the right of Zoom), then goes back to full screen when it's done.
 
 **Finding a button**, in this order. The log says which one worked.
 
@@ -115,9 +116,10 @@ Three switches in **Settings → General**, each off unless you turn it on:
 If a button could be in more than one place, it counts as not found. Preflight never guesses. Pictures of Zoom are
 taken even while it's covered, and positions are corrected for 100%, 125% and 150% display scaling.
 
-**Clicking**: first the button's own action, through UI Automation. If that certainly did nothing, a phantom click:
-the mouse messages are posted straight to the part of Zoom under the button. Preflight never tries a second way
-when the first might have worked, so New meeting and the final Share are never pressed twice.
+**Clicking**: first the button's own action, through UI Automation, which doesn't use the mouse. If that certainly
+did nothing, a real click: the cursor moves to the button, clicks, and goes back where it was. It only clicks when
+the spot really shows Zoom, never Preflight or another window. Preflight never tries a second way when the first
+might have worked, so New meeting and the final Share are never pressed twice.
 
 **If anything fails**, Preflight stops, says which step failed, and goes back to the usual questions with their
 "Are you sure?" pop-ups. A question is skipped only when Preflight has seen that step done.
@@ -127,7 +129,7 @@ when the first might have worked, so New meeting and the final Share are never p
 - **Test Zoom search** clicks nothing. It lists each button found on Zoom's windows right now, how it was found,
   where, and the logo score. It saves the pictures it used to `Documents\Preflight Settings\Zoom search test\`.
   **They may show names or meeting details**: delete them when you're done.
-- **Test background click** asks first, then opens and closes the small menu beside **New meeting** on Zoom's home
+- **Test click** asks first, then opens and closes the small menu beside **New meeting** on Zoom's home
   screen, and says which click method worked. It doesn't start a meeting or share anything.
 
 ### Where things are kept
