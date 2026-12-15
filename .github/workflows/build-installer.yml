@@ -1,0 +1,46 @@
+# Builds PreflightSetup.exe (and the update package) on every push, without
+# releasing anything: the laptops only update from a full GitHub release.
+# Download it from the run's page under Artifacts: "Preflight <version>".
+name: Build installer
+
+on:
+  push:
+    paths:
+      - Preflight.ps1
+      - Preflight.exe
+      - media/**
+      - installer/**
+      - Publish-Release.ps1
+      - .github/workflows/build-installer.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NSIS
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+
+      - name: Build
+        shell: pwsh
+        run: ./Publish-Release.ps1
+
+      - name: Read version
+        id: ver
+        shell: bash
+        run: echo "version=$(grep -oP '\$Script:AppVersion\s*=\s*\[version\]"\K[\d.]+' Preflight.ps1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Preflight ${{ steps.ver.outputs.version }}
+          path: |
+            dist/PreflightSetup.exe
+            dist/Preflight.zip
+            dist/Preflight.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
