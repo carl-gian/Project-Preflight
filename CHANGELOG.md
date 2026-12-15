@@ -6,11 +6,15 @@ What changed in each version of Preflight. The newest is at the top.
 
 ### Added
 
-- **Settings → General: Start the Zoom meeting for me** (off unless you turn it on, host only). Start meeting opens
-  Zoom, puts its home window in a fixed place, top-left, and clicks New meeting. Preflight then shares the
-  computer audio: Alt+S, Other, Computer audio set to Stereo (high-fidelity), Share. Once Zoom shows it is
-  sharing, both Zoom questions are skipped. Anything Preflight can't confirm goes back to the usual question for
-  that step. It happens behind Preflight, without moving the mouse where Zoom allows it.
+- **Zoom automation** in Settings → General, each switch off unless you turn it on:
+  - **Start the Zoom meeting for me** (host only): presses New meeting and waits for the meeting window.
+  - **Share the computer audio for me**: Share, Advanced (or Other), Computer audio, Stereo (high-fidelity),
+    Share, then checks that Zoom is really sharing.
+  - **Text and logo search**: finds Zoom's buttons by their text (Windows OCR) or logo when Windows can't name them.
+  Buttons are found by name first, then text, then logo, then a fixed position from Preflight.conf if one is set.
+  A button that could be in two places counts as not found. The mouse never moves: Preflight uses the button's own
+  action, or a click posted straight to Zoom. Anything that fails goes back to the usual questions.
+- **Test Zoom search** and **Test background click** in Settings, to see what Preflight finds and how it clicks.
 
 ## [5.6.4] - 2026-12-01
 

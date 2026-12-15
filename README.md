@@ -11,8 +11,8 @@ Built for one sound desk, so anyone can set up a meeting the same way every time
 1. **Checks for updates.** If a newer version is on GitHub, it installs it and restarts. This takes a few seconds.
 2. **Welcome.** A short overview of the steps.
 3. **Zoom.** Start or join the meeting, and share the computer audio. "Show me how" plays a short video.
-   If you turn it on in Settings, Preflight opens Zoom, clicks New meeting, and shares the computer audio: Alt+S, Other, Computer audio set to
-   Stereo (high-fidelity), Share.
+   If you turn them on in Settings, Preflight starts the meeting and shares the computer audio itself. See
+   [Zoom automation](#zoom-automation).
 4. **Equipment Check.** One question per cable, each with a photo of how it should look.
 5. **Detection.** Charger, internet, HDMI display, camera and USB audio are checked automatically. Anything
    missing says what to do.
@@ -74,7 +74,7 @@ Open **Settings** from the top bar.
 
 | Section | What's in it |
 |---|---|
-| General | Congregation name, start with Windows, the EMEET virtual camera (off unless you turn it on), Zoom host, start the Zoom meeting for me (off unless you turn it on), separate OBS scenes for Midweek and Weekend |
+| General | Congregation name, start with Windows, the EMEET virtual camera (off unless you turn it on), Zoom host, Zoom automation (see below; each switch off unless you turn it on), separate OBS scenes for Midweek and Weekend |
 | Window layout | Where OBS, Zoom and Meeting Media Manager open, the order they open in, and the wait between them |
 | Updates | Version, Check now, automatic updates, and which GitHub repository updates come from |
 | Advanced | Device names and IDs. Rarely needed |
@@ -90,6 +90,45 @@ A small copy of the 1920 × 1080 screen, like the PowerToys FancyZones editor.
   order and the wait after opening.
 - **Copy from open windows** reads where the apps are on screen right now.
 - **Try it now** moves the open apps to the layout for 6 seconds, without saving.
+
+### Zoom automation
+
+Three switches in **Settings → General**, each off unless you turn it on:
+
+| Switch | What it does |
+|---|---|
+| Start the Zoom meeting for me | When this laptop hosts: opens Zoom, keeps its window in a fixed place, presses **New meeting** and waits for the meeting window |
+| Share the computer audio for me | In the meeting: **Share → Advanced → Computer audio → small arrow → Stereo (high-fidelity) → Share**, then checks that Zoom really is sharing. Newer Zoom calls the Advanced tab **Other**; either is accepted |
+| Text and logo search | Lets Preflight find a button by reading its text, or by matching its logo, when Windows can't name it. A little slower |
+
+**Nothing moves the mouse, takes the keyboard or brings Zoom to the front.** Zoom can stay behind Preflight.
+
+**Finding a button**, in this order. The log says which one worked.
+
+1. Its name, through Windows UI Automation.
+2. Its text, read by Windows' own OCR. Nothing to install. Skipped if Windows has no English OCR language.
+3. Its logo, compared with the small pictures in `media/zoom-icons/` (see the README there). Small differences in
+   size and colour are allowed; it has to reach a minimum score (`ZoomLogoMinScore`, 0.85).
+4. A fixed position from `Preflight.conf`, only if one is set (`ZoomPoints`, measured from the top-left of the
+   window at 100% scaling).
+
+If a button could be in more than one place, it counts as not found. Preflight never guesses. Pictures of Zoom are
+taken even while it's covered, and positions are corrected for 100%, 125% and 150% display scaling.
+
+**Clicking**: first the button's own action, through UI Automation. If that certainly did nothing, a phantom click:
+the mouse messages are posted straight to the part of Zoom under the button. Preflight never tries a second way
+when the first might have worked, so New meeting and the final Share are never pressed twice.
+
+**If anything fails**, Preflight stops, says which step failed, and goes back to the usual questions with their
+"Are you sure?" pop-ups. A question is skipped only when Preflight has seen that step done.
+
+**Testing it** (Settings → General, under the switches):
+
+- **Test Zoom search** clicks nothing. It lists each button found on Zoom's windows right now, how it was found,
+  where, and the logo score. It saves the pictures it used to `Documents\Preflight Settings\Zoom search test\`.
+  **They may show names or meeting details**: delete them when you're done.
+- **Test background click** asks first, then opens and closes the small menu beside **New meeting** on Zoom's home
+  screen, and says which click method worked. It doesn't start a meeting or share anything.
 
 ### Where things are kept
 
@@ -143,7 +182,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H=windowsgui -s -w" -o .
 |---|---|
 | `Preflight.ps1` | The app: screens, checks, launch sequence, settings and updater |
 | `Preflight.exe` | The launcher |
-| `media/` | Photos, videos and icons the checklist shows |
+| `media/` | Photos, videos and icons the checklist shows. `media/zoom-icons/` holds the logos Zoom automation looks for |
 | `launcher/` | Source for `Preflight.exe` and its icon |
 | `installer/` | The NSIS script and artwork for `PreflightSetup.exe` |
 | `Publish-Release.ps1` | Builds the release files and publishes them |
