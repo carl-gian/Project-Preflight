@@ -6,13 +6,11 @@ What changed in each version of Preflight. The newest is at the top.
 
 ### Added
 
-- **Settings → General: Start the Zoom meeting for me** (off unless you turn it on, host only). Save the meeting ID,
-  or better, the whole invite link with the passcode. Start meeting opens it in Chrome, which starts the meeting in
-  the Zoom app, signed in as host. Preflight then shares the computer audio: Alt+S, Other, Computer audio set to
-  Stereo (high-fidelity), Share. Once Zoom shows it is sharing, both Zoom questions are skipped. Anything Preflight
-  can't confirm goes back to the usual question for that step.
-  It all happens behind Preflight: Chrome opens minimized, its Zoom page is closed once the meeting starts, and
-  Zoom's buttons are pressed without moving the mouse.
+- **Settings → General: Start the Zoom meeting for me** (off unless you turn it on, host only). Start meeting opens
+  Zoom, puts its home window in a fixed place, top-left, and clicks New meeting. Preflight then shares the
+  computer audio: Alt+S, Other, Computer audio set to Stereo (high-fidelity), Share. Once Zoom shows it is
+  sharing, both Zoom questions are skipped. Anything Preflight can't confirm goes back to the usual question for
+  that step. It happens behind Preflight, without moving the mouse where Zoom allows it.
 
 ## [5.6.4] - 2026-12-01
 

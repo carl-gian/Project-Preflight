@@ -35,14 +35,13 @@ $Script:Config = @{
     ObsSceneMidweek     = "WTLC | Midweek"
     ObsSceneWeekend     = "WTLC | Weekend"
     ZoomSelfHostingMode = $false
-    # Host only: Chrome opens the meeting's host link and Preflight shares
-    # the computer audio. Chrome must be signed in to the host's Zoom account.
+    # Host only: Preflight opens Zoom, clicks New meeting and shares the
+    # computer audio. Zoom must already be signed in.
     ZoomAutoStart       = $false
-    # The meeting ID, or the whole invite link (with ?pwd=) copied from Zoom.
-    ZoomMeetingId       = ""
-    ChromePath          = "C:\Program Files\Google\Chrome\Application\chrome.exe"
-    # How long to wait for the meeting window after Chrome opens the link.
-    ZoomAutoStartWaitSeconds = 90
+    # Zoom's home window is put here, then New meeting is clicked at
+    # ZoomNewMeetingPoint (from the window's top-left), measured on the laptop.
+    ZoomStartRect       = @{ X = 0; Y = 0; W = 1282; H = 992 }
+    ZoomNewMeetingPoint = @{ X = 437; Y = 279 }
     # Share > Other > Computer audio > Stereo (high-fidelity) > Share.
     # Buttons are found by name first; these are backups, measured on the
     # 1080p laptop from the share window's top-left corner (1094 px wide).
@@ -282,10 +281,10 @@ function Export-PreflightConfig {
     $keysInOrder = @(
         'CongregationName','TestMode','AdminMode','BluetoothMode',
         'BluetoothInstanceId','BluetoothDeviceName','ObsDynamicSceneMode','ObsProfile',
-        'ObsSceneMidweek','ObsSceneWeekend','ZoomSelfHostingMode','ZoomAutoStart','ZoomMeetingId',
+        'ObsSceneMidweek','ObsSceneWeekend','ZoomSelfHostingMode','ZoomAutoStart',
         'EmeetIntegMode','EmeetPath',
         'WebcamName','WebcamInstanceId',
-        'JwLibraryShortcut','ObsPath','M3Path','ZoomPath','ChromePath','UsbAudioInstanceId',
+        'JwLibraryShortcut','ObsPath','M3Path','ZoomPath','UsbAudioInstanceId',
         'AutoUpdate','UpdateRepo'
     )
     $lines = foreach ($k in $keysInOrder) {
@@ -1889,16 +1888,11 @@ $xaml = @'
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                       <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
                         <TextBlock Text="Start the Zoom meeting for me" Foreground="#E8EDF6" FontSize="16"/>
-                        <TextBlock Text="When hosting, Chrome opens and starts the meeting, then Preflight shares the computer audio. Chrome must be signed in to Zoom" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
+                        <TextBlock Text="When hosting, Preflight opens Zoom, clicks New meeting and shares the computer audio. Zoom must already be signed in" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
                       </StackPanel>
                       <CheckBox x:Name="SetZoomAutoStart" Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" VerticalAlignment="Center"
                                 AutomationProperties.Name="Start the Zoom meeting for me"/>
                     </Grid>
-                    <StackPanel x:Name="SetZoomMeetingIdPanel" Visibility="Collapsed" Margin="0,4,0,16">
-                      <TextBlock Text="Meeting ID, or the invite link with the passcode" Foreground="#9AA6BE" FontSize="14" Margin="0,0,0,6"/>
-                      <TextBox x:Name="SetZoomMeetingId" Style="{StaticResource SettingsTextBox}"
-                               AutomationProperties.Name="Zoom meeting ID or invite link"/>
-                    </StackPanel>
                     <Border Height="1" Background="#2A3550"/>
                     <Grid MinHeight="64">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -2313,8 +2307,6 @@ $Script:headerVersion.Text        = "Version $($Script:AppVersion)"
 $Script:setCongregationName       = $Script:window.FindName("SetCongregationName")
 $Script:setZoomHosting            = $Script:window.FindName("SetZoomHosting")
 $Script:setZoomAutoStart          = $Script:window.FindName("SetZoomAutoStart")
-$Script:setZoomMeetingIdPanel     = $Script:window.FindName("SetZoomMeetingIdPanel")
-$Script:setZoomMeetingId          = $Script:window.FindName("SetZoomMeetingId")
 $Script:setObsScenes              = $Script:window.FindName("SetObsScenes")
 $Script:setObsSceneNamesPanel     = $Script:window.FindName("SetObsSceneNamesPanel")
 $Script:setObsSceneWeekend        = $Script:window.FindName("SetObsSceneWeekend")
@@ -2917,8 +2909,8 @@ function Send-EmeetAutoClicks {
 }
 
 # ----- START THE ZOOM MEETING (Settings > General > Start the Zoom meeting) ---
-# Chrome opens the meeting link (the saved invite link, or zoom.us/j/<ID>),
-# which hands the meeting to the Zoom app, signed in as host, and starts it. Preflight then shares the computer audio:
+# Preflight opens Zoom, puts its home window in a fixed place and clicks
+# New meeting there. Preflight then shares the computer audio:
 # Share > Other > Computer audio (Stereo) > Share. Zoom's buttons are found by name
 # (UI Automation), not at fixed points. Anything that can't be confirmed goes
 # back to the normal walkthrough question for that step.
@@ -2950,33 +2942,6 @@ function Wait-ZoomWindow {
         Start-Sleep -Milliseconds 500
         [System.Windows.Forms.Application]::DoEvents()
     } while ((Get-Date) -lt $deadline)
-    return $null
-}
-
-function Get-ZoomMeetingIdDigits {
-    $v = ([string]$Script:Config.ZoomMeetingId).Trim()
-    if ($v -match '/j/(\d+)') { return $Matches[1] }
-    return ($v -replace '\D', '')
-}
-
-# The link Chrome opens: the saved invite link, or zoom.us/j/<ID>.
-function Get-ZoomMeetingUrl {
-    $v = ([string]$Script:Config.ZoomMeetingId).Trim()
-    if ($v -match '^https://([a-z0-9-]+\.)*zoom\.us/') { return $v }
-    if ($v -match '^([a-z0-9-]+\.)*zoom\.us/')         { return "https://$v" }
-    $id = Get-ZoomMeetingIdDigits
-    if ($id.Length -ge 9) { return "https://zoom.us/j/$id" }
-    return $null
-}
-
-function Get-ChromePath {
-    $candidates = @(
-        $Script:Config.ChromePath,
-        (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
-        (Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"),
-        (Join-Path $env:LOCALAPPDATA "Google\Chrome\Application\chrome.exe")
-    )
-    foreach ($p in $candidates) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }
     return $null
 }
 
@@ -3041,43 +3006,49 @@ function Set-ZoomIntroStatus {
 }
 
 function Start-ZoomMeeting {
+    # Opens Zoom, puts its home window at ZoomStartRect and clicks New meeting
+    # at ZoomNewMeetingPoint (measured from the operator's screenshot).
     # Returns $true only once a meeting window is open.
     if (Get-ZoomWindow -Kind Meeting) { Write-Log "A Zoom meeting is already open."; return $true }
-    $url = Get-ZoomMeetingUrl
-    if (-not $url) { Write-Log "No meeting ID saved in Settings (ZoomMeetingId)." "WARN"; return $false }
-    Set-ZoomIntroStatus "Opening the meeting in Chrome...`n• If Chrome asks, click Open Zoom Workplace"
-    $chrome = Get-ChromePath
-    try {
-        if ($chrome) {
-            # Its own minimized window, so it stays out of the way and can be closed after.
-            Start-Process -FilePath $chrome -ArgumentList @('--new-window', '--start-minimized', $url) -WindowStyle Minimized
-            Write-Log "Opened the Zoom link in Chrome (minimized)."
-        }
-        else         { Start-Process $url; Write-Log "Chrome not found -- opened the Zoom host link in the default browser." "WARN" }
-    } catch { Write-Log "Couldn't open the Zoom host link: $($_.Exception.Message)" "ERROR"; return $false }
 
-    if (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds $Script:Config.ZoomAutoStartWaitSeconds) {
-        Write-Log "Zoom meeting started."
-        Close-ZoomBrowserWindows
-        return $true
+    Set-ZoomIntroStatus "Opening Zoom..."
+    $zoomHome = Get-ZoomWindow -Kind Home
+    if (-not $zoomHome) {
+        if (-not (Test-Path $Script:Config.ZoomPath)) { Write-Log "Zoom path not found: $($Script:Config.ZoomPath)" "WARN"; return $false }
+        Start-Process -FilePath $Script:Config.ZoomPath     # also brings it out of the tray
+        $zoomHome = Wait-ZoomWindow -Kind Home -TimeoutSeconds 25
+        if (-not $zoomHome) { Write-Log "Zoom's home window didn't open." "WARN"; return $false }
     }
-    Write-Log "Opened the host link, but no meeting window opened." "WARN"
+
+    $h  = $zoomHome.Handle
+    $zr = $Script:Config.ZoomStartRect
+    [void][Win32Native]::ShowWindow($h, [Win32Native]::SW_RESTORE)
+    [void][Win32Native]::SetWindowPos($h, [IntPtr]::Zero, $zr.X, $zr.Y, $zr.W, $zr.H,
+        ([Win32Native]::SWP_NOZORDER -bor [Win32Native]::SWP_NOACTIVATE -bor [Win32Native]::SWP_SHOWWINDOW))
+    Start-Sleep -Milliseconds 2500    # Zoom re-lays out its buttons after a resize
+
+    $rect = New-Object Win32Native+RECT
+    [void][Win32Native]::GetWindowRect($h, [ref]$rect)
+    if ([Math]::Abs($rect.Left - $zr.X) -gt 10 -or [Math]::Abs($rect.Top - $zr.Y) -gt 10) {
+        Write-Log "Zoom didn't move to ZoomStartRect (it's at $($rect.Left),$($rect.Top)), so New meeting wasn't clicked." "WARN"
+        return $false
+    }
+    $pt = $Script:Config.ZoomNewMeetingPoint
+    $x = $rect.Left + $pt.X; $y = $rect.Top + $pt.Y
+
+    Set-ZoomIntroStatus "Starting the meeting..."
+    Write-Log "Clicking New meeting at $x,$y (in the background)."
+    Send-EmeetBackgroundClick -Top $h -X $x -Y $y
+
+    # If Zoom ignored the background click, one real click. Never more: a
+    # second press could start a second meeting.
+    if (-not (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 8) -and -not (Get-ZoomWindow -Kind Connecting)) {
+        Write-Log "Nothing happened -- clicking New meeting with the mouse once."
+        Send-RealClick -X $x -Y $y
+    }
+    if (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 30) { Write-Log "Zoom meeting started."; return $true }
+    Write-Log "Clicked New meeting, but no meeting window opened." "WARN"
     return $false
-}
-
-# Close the browser window(s) left on Zoom's "Join from Zoom Workplace app" /
-# "Launch Meeting" page. Only those windows: other browser windows stay open.
-function Close-ZoomBrowserWindows {
-    $names = @('chrome', 'msedge', 'firefox', 'brave')
-    $ids = @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    if (-not $ids.Count) { return }
-    Start-Sleep -Milliseconds 1500    # let the page finish handing over to Zoom
-    foreach ($w in @([PreflightWindows]::ForProcesses([int[]]$ids))) {
-        if ($w.Title -match 'zoom' -and $w.Title -match 'join|launch|meeting|zoom workplace|post attendee|loading') {
-            Write-Log "Closing the browser window '$($w.Title)'."
-            [void][Win32Native]::PostMessage($w.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
-        }
-    }
 }
 
 # Any sign that Zoom is sharing: a button, a banner, or a window title.
@@ -3236,7 +3207,7 @@ function Show-ZoomIntro {
     $Script:zoomIntroSubtext.Text = if ($join) {
         "• Click Open Zoom below`n• Join today's meeting`n• Come back here once you've joined"
     } elseif ($auto) {
-        "• Click Start meeting below`n• Chrome opens and starts the meeting, then the computer audio is shared`n• Wait for it to finish"
+        "• Click Start meeting below`n• Zoom opens, the meeting starts and the computer audio is shared`n• Wait for it to finish"
     } else {
         "• Click Open Zoom below`n• Start today's meeting`n• Come back here once it has started"
     }
@@ -3245,7 +3216,7 @@ function Show-ZoomIntro {
 
 function Invoke-ZoomAutoStart {
     $Script:btnOpenZoomIntro.IsEnabled = $false
-    # Preflight stays in front while Chrome and Zoom work behind it.
+    # Preflight stays in front while Zoom works behind it.
     $Script:window.Topmost = $true
     try {
         $ok = $false
@@ -3266,8 +3237,7 @@ function Invoke-ZoomAutoStart {
         } else {
             $Script:State.ZoomAutoFailed = $true
             $Script:zoomIntroHeading.Text = "Please start the meeting yourself"
-            $why = if (-not (Get-ZoomMeetingUrl)) { "• No meeting ID is saved in Settings" } else { "• Preflight couldn't confirm that the meeting started" }
-            $Script:zoomIntroSubtext.Text = "$why`n• Check Zoom, and start the meeting if it isn't open`n• Come back here once it has started"
+            $Script:zoomIntroSubtext.Text = "• Preflight couldn't confirm that the meeting started`n• Check Zoom, and start the meeting if it isn't open`n• Come back here once it has started"
             $Script:btnOpenZoomIntro.Content = "Open Zoom"
         }
         $Script:btnZoomIntroContinue.Visibility = 'Visible'
@@ -3472,12 +3442,12 @@ function Start-PreflightFlow {
 # preference file directly to change these), or keys with their own section.
 $Script:HiddenConfigKeys = @(
     'AdminMode','TestMode','WebcamInstanceId','UsbAudioInstanceId',
-    'JwLibraryShortcut','ObsPath','M3Path','ZoomPath','ChromePath',
+    'JwLibraryShortcut','ObsPath','M3Path','ZoomPath',
     'AutoUpdate','UpdateRepo','UpdateTimeoutSec'
 )
 # Keys already covered by the General section (and Setup Wizard).
 $Script:SimpleConfigKeys = @(
-    'CongregationName','ZoomSelfHostingMode','ZoomAutoStart','ZoomMeetingId','ObsDynamicSceneMode',
+    'CongregationName','ZoomSelfHostingMode','ZoomAutoStart','ObsDynamicSceneMode',
     'ObsSceneWeekend','ObsSceneMidweek','EmeetIntegMode','EmeetPath'
 )
 # Structural/technical values that aren't a single toggle or text field.
@@ -3485,7 +3455,7 @@ $Script:TechnicalConfigKeys = @(
     'UiRefreshMs','PollIntervalSec','WindowWaitSeconds','ZoomActivationWait',
     'ZoomFocusSettle','ZoomSidebarRender','FinalMessageHold','VideoErrorHold',
     'DataFolder','Layout','LayoutStandard','LayoutEmeet',
-    'EmeetVcamRect','ZoomSharePoints','ZoomAutoStartWaitSeconds',
+    'EmeetVcamRect','ZoomSharePoints','ZoomStartRect','ZoomNewMeetingPoint',
     'M3ProcessNames','ZoomProcessNames','ObsProcessNames','EmeetProcessNames'
 )
 $Script:FriendlyConfigLabels = @{
@@ -4076,8 +4046,6 @@ function Show-SettingsMenu {
     $Script:setCongregationName.Text         = $Script:Config.CongregationName
     $Script:setZoomHosting.IsChecked         = $Script:Config.ZoomSelfHostingMode
     $Script:setZoomAutoStart.IsChecked       = [bool]$Script:Config.ZoomAutoStart
-    $Script:setZoomMeetingId.Text            = [string]$Script:Config.ZoomMeetingId
-    $Script:setZoomMeetingIdPanel.Visibility = if ($Script:Config.ZoomAutoStart) { 'Visible' } else { 'Collapsed' }
     $Script:setObsScenes.IsChecked           = $Script:Config.ObsDynamicSceneMode
     $Script:setObsSceneNamesPanel.Visibility = if ($Script:Config.ObsDynamicSceneMode) { 'Visible' } else { 'Collapsed' }
     $Script:setObsSceneWeekend.Text          = $Script:Config.ObsSceneWeekend
@@ -5043,9 +5011,6 @@ $Script:btnUpdCheckNow.Add_Click({ Start-UpdateCheck -FromSettings })
 $Script:setObsScenes.Add_Click({
     $Script:setObsSceneNamesPanel.Visibility = if ($Script:setObsScenes.IsChecked -eq $true) { 'Visible' } else { 'Collapsed' }
 })
-$Script:setZoomAutoStart.Add_Click({
-    $Script:setZoomMeetingIdPanel.Visibility = if ($Script:setZoomAutoStart.IsChecked -eq $true) { 'Visible' } else { 'Collapsed' }
-})
 $Script:setEmeetVcam.Add_Click({
     $Script:setEmeetPathPanel.Visibility = if ($Script:setEmeetVcam.IsChecked -eq $true) { 'Visible' } else { 'Collapsed' }
 })
@@ -5068,9 +5033,6 @@ $Script:btnSettingsSave.Add_Click({
         CongregationName    = $Script:setCongregationName.Text.Trim()
         ZoomSelfHostingMode = [bool]$Script:setZoomHosting.IsChecked
         ZoomAutoStart       = [bool]$Script:setZoomAutoStart.IsChecked
-        ZoomMeetingId       = $(
-            $t = $Script:setZoomMeetingId.Text.Trim()
-            if ($t -match 'zoom\.us/') { $t } else { $t -replace '\D', '' })
         ObsDynamicSceneMode = [bool]$Script:setObsScenes.IsChecked
         ObsSceneWeekend     = $Script:setObsSceneWeekend.Text.Trim()
         ObsSceneMidweek     = $Script:setObsSceneMidweek.Text.Trim()
