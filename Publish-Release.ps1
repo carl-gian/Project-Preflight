@@ -3,7 +3,7 @@
 
   1. Bump $Script:AppVersion near the top of Preflight.ps1 (e.g. 5.6.1 -> 5.6.2).
   2. Add a "## [5.6.2] - date" section to CHANGELOG.md.
-  3. Run:  pwsh ./Publish-Release.ps1            (builds dist/ only)
+  3. Run:  pwsh ./Publish-Release.ps1            (builds dist/ only; Windows PowerShell 5.1 works too)
      or:   pwsh ./Publish-Release.ps1 -Publish   (also creates the GitHub release)
 
   dist/ gets:
@@ -37,7 +37,7 @@ $tag = "v$version"
 if ($Publish) {
     $token = $env:GH_TOKEN
     if (-not $token) {
-        $cred = "protocol=https`nhost=github.com`n`n" | git credential fill 2>$null
+        $cred = "protocol=https`nhost=github.com`n`n" | git credential fill
         $token = ($cred | Where-Object { $_ -like 'password=*' }) -replace '^password=', ''
     }
     if (-not $token) { throw "No GitHub sign-in found. Set GH_TOKEN, or sign in to GitHub with git once." }
@@ -58,7 +58,7 @@ if ($Publish) {
 $files = @("Preflight.ps1", "Preflight.exe")
 $files += Get-ChildItem (Join-Path $root "media") -Recurse -File |
           Where-Object { $_.Name -notin @('.DS_Store', 'Thumbs.db', 'desktop.ini') } |
-          ForEach-Object { [System.IO.Path]::GetRelativePath($root, $_.FullName) }
+          ForEach-Object { $_.FullName.Substring($root.TrimEnd('\', '/').Length + 1) }
 foreach ($f in $files) { if (-not (Test-Path (Join-Path $root $f))) { throw "Missing $f" } }
 
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
@@ -104,7 +104,7 @@ if (-not $Publish) {
 }
 
 # ----- Publish -----------------------------------------------------------------
-$changelog = Get-Content (Join-Path $root "CHANGELOG.md") -Raw
+$changelog = Get-Content (Join-Path $root "CHANGELOG.md") -Raw -Encoding UTF8
 $section = [regex]::Match($changelog, "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)")
 if (-not $section.Success) { throw "CHANGELOG.md has no '## [$version]' section. Add one first." }
 $notes = "**New laptop?** Download **PreflightSetup.exe** below and run it. Laptops that already have Preflight " +
@@ -113,7 +113,7 @@ $notes = "**New laptop?** Download **PreflightSetup.exe** below and run it. Lapt
 
 $body = @{ tag_name = $tag; target_commitish = 'main'; name = "Preflight $version"; body = $notes
            draft = $false; prerelease = $false; make_latest = 'true' } | ConvertTo-Json
-$release = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/releases" -Headers $headers -Body $body -ContentType 'application/json'
+$release = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/releases" -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8'
 $uploadUrl = $release.upload_url -replace '\{.*$', ''
 foreach ($a in $assets) {
     $name = Split-Path $a -Leaf
