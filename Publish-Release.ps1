@@ -37,7 +37,8 @@ $tag = "v$version"
 if ($Publish) {
     $token = $env:GH_TOKEN
     if (-not $token) {
-        $cred = "protocol=https`nhost=github.com`n`n" | git credential fill
+        # Windows PowerShell puts a byte-order mark before the first line, so that line is one git ignores.
+        $cred = "preflight=1`nprotocol=https`nhost=github.com`n`n" | git credential fill
         $token = ($cred | Where-Object { $_ -like 'password=*' }) -replace '^password=', ''
     }
     if (-not $token) { throw "No GitHub sign-in found. Set GH_TOKEN, or sign in to GitHub with git once." }
