@@ -9,3 +9,6 @@ launcher.log.old
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# The Zoom meeting shortcut Preflight makes: it holds the meeting's passcode
+Start Zoom Meeting.url

@@ -2,6 +2,32 @@
 
 What changed in each version of Preflight. The newest is at the top.
 
+## [5.7.1] - 2026-12-16
+
+### Added
+
+- **Start the Zoom meeting from its link.** Turn on Settings → General → Start the Zoom meeting for me and paste the
+  meeting's link. Zoom then opens together with Preflight. Start Zoom Meeting opens the link, presses "Join from Zoom
+  Workplace app" in the browser if Zoom hasn't joined after 4 seconds, and goes on as soon as the meeting is open. If
+  it isn't open 15 seconds later, you start it yourself as before.
+- **Share computer audio button.** Preflight does Alt+S, Others, Computer audio and Share in Zoom, then shows Zoom Setup
+  finished and moves on. It presses Share only when it sees that Computer audio is selected. Otherwise you share it
+  yourself.
+- **Always on top.** Preflight stays in front until setup is done. Zoom and the browser work behind it, and the mouse
+  doesn't move. It steps back only when you have to do something in Zoom yourself, or in the EMEET camera step.
+
+- **Settings → General → Text and logo search.** Preflight can read the text on Zoom's buttons when Windows can't name
+  them. **Test Zoom search** and **Test click** show what it finds, without starting a meeting.
+
+### Changed
+
+- Stereo (high-fidelity) is no longer picked during sharing. Zoom uses the choice already set in its own window.
+
+### Fixed
+
+- Sharing stopped at Computer audio because Preflight pressed the small arrow on it instead of Computer audio itself.
+- The lines between the steps on the left are drawn again.
+
 ## [5.6.4] - 2026-12-01
 
 ### Changed

@@ -10,7 +10,7 @@ param(
 
 # The version this file is. Bump it for every GitHub release (the release tag
 # must match, e.g. v5.6.0) -- the updater compares the two.
-$Script:AppVersion = [version]"5.6.4"
+$Script:AppVersion = [version]"5.7.1"
 
 $Script:ScriptRoot = if ($PSScriptRoot) {
     $PSScriptRoot
@@ -35,6 +35,31 @@ $Script:Config = @{
     ObsSceneMidweek     = "WTLC | Midweek"
     ObsSceneWeekend     = "WTLC | Weekend"
     ZoomSelfHostingMode = $false
+    # Zoom automation (Settings > General > Meeting), all off unless turned on.
+    # See "ZOOM AUTOMATION" below and the README.
+    ZoomAutoStart       = $false    # host only: Preflight starts the meeting
+    ZoomMeetingLink     = ""        # the meeting it starts: its Zoom link
+    ZoomAutoShareAudio  = $false    # Preflight shares the computer audio (Stereo)
+    ZoomSmartSearch     = $false    # also find buttons by their text and logo
+    # Where Zoom's home and meeting windows are kept while Preflight works.
+    ZoomStartRect       = @{ X = 0; Y = 0; W = 1282; H = 992 }
+    ZoomMeetingRect     = @{ X = 0; Y = 0; W = 1282; H = 992 }
+    # Fixed positions, used only when a button can't be found any other way:
+    # from the top-left of the window it's in, in pixels at 100% scaling.
+    # Names: NewMeeting, NewMeetingArrow, ShareToolbar, ShareAdvanced,
+    # ComputerAudio, AudioArrow, Stereo, ShareButton.
+    # The defaults were measured on the 1080p laptop: New meeting from the
+    # operator's screenshot (home window), the rest from their full-screen
+    # recording, inside the share window (the build that shared the audio).
+    ZoomPoints          = @{
+        NewMeeting    = @{ X = 437; Y = 279 }
+        ShareAdvanced = @{ X = 262; Y = 44 }
+        ComputerAudio = @{ X = 587; Y = 452 }
+        AudioArrow    = @{ X = 645; Y = 496 }
+        Stereo        = @{ X = 747; Y = 571 }
+        ShareButton   = @{ X = 547; Y = 733 }
+    }
+    ZoomLogoMinScore    = 0.85      # 0..1: how closely a logo must match
     EmeetIntegMode      = $false
     EmeetPath           = "C:\Program Files\EMEET STUDIO\bin\64bit\EMEET STUDIO.exe"
     # Position/size EMEET STUDIO is moved to while its virtual camera is turned
@@ -181,6 +206,11 @@ $Script:State = @{
     AllHwReady       = $false
     AutoLaunched     = $false
     ZoomMode         = ""
+    ZoomStarted      = $false    # Preflight started the meeting and saw it open
+    ZoomAutoFailed   = $false    # it couldn't, so the operator does it by hand
+    ZoomAudioShared  = $false    # Preflight shared the computer audio and saw it
+    ZoomShareTried   = $false    # Preflight has tried sharing it this time
+    ZoomShareMessage = ""        # why it couldn't, in plain words
     Flow             = "Regular"
     NonZoomProgram   = ""
     BluetoothConfirmed = $false
@@ -260,7 +290,7 @@ function Export-PreflightConfig {
     $keysInOrder = @(
         'CongregationName','TestMode','AdminMode','BluetoothMode',
         'BluetoothInstanceId','BluetoothDeviceName','ObsDynamicSceneMode','ObsProfile',
-        'ObsSceneMidweek','ObsSceneWeekend','ZoomSelfHostingMode',
+        'ObsSceneMidweek','ObsSceneWeekend','ZoomSelfHostingMode','ZoomAutoStart','ZoomMeetingLink','ZoomAutoShareAudio','ZoomSmartSearch',
         'EmeetIntegMode','EmeetPath',
         'WebcamName','WebcamInstanceId',
         'JwLibraryShortcut','ObsPath','M3Path','ZoomPath','UsbAudioInstanceId',
@@ -304,6 +334,50 @@ $Script:NeedsInitialSetup = -not (Test-Path $Script:ConfigFile)
 if (-not $Script:NeedsInitialSetup) {
     Import-PreflightConfig -Path $Script:ConfigFile
     $Script:LogFile        = Join-Path $Script:Config.DataFolder "preflight.log"
+}
+
+# ----- ZOOM MEETING LINK -----------------------------------------------------
+# Settings > General > Meeting. Preflight keeps the link as an internet
+# shortcut in its own folder and opens that to start the meeting. The link can
+# hold the passcode, so it's never written to the log.
+$Script:ZoomShortcutPath = Join-Path $Script:ScriptRoot "Start Zoom Meeting.url"
+
+function Test-ZoomMeetingLink {
+    # Only a plain Zoom link. The preference file is read as PowerShell, so
+    # characters like $ and quotes must never get into it from here.
+    param([string]$Link)
+    return ($Link -match '\Ahttps://([a-z0-9-]+\.)*zoom\.(us|com)/(j|s|w|my)/[a-z0-9._/-]+(\?[a-z0-9=&._~%+-]*)?\z')
+}
+
+# Earlier preference files kept the link under ZoomMeetingId.
+if (-not $Script:Config.ZoomMeetingLink -and (Test-ZoomMeetingLink "$($Script:Config['ZoomMeetingId'])")) {
+    $Script:Config.ZoomMeetingLink = "$($Script:Config['ZoomMeetingId'])"
+}
+
+function Sync-ZoomShortcut {
+    # Makes the shortcut match Settings. $true when it's there and ready to open.
+    $link = "$($Script:Config.ZoomMeetingLink)".Trim()
+    try {
+        if (-not $Script:Config.ZoomAutoStart -or -not (Test-ZoomMeetingLink $link)) {
+            if (Test-Path -LiteralPath $Script:ZoomShortcutPath) {
+                Remove-Item -LiteralPath $Script:ZoomShortcutPath -Force
+                Write-Log "Removed the Zoom meeting shortcut."
+            }
+            return $false
+        }
+        # Through Windows' own shortcut object: written as plain text, Windows
+        # can go on opening the old link until Preflight restarts.
+        $s = (New-Object -ComObject WScript.Shell).CreateShortcut($Script:ZoomShortcutPath)
+        if ($s.TargetPath -cne $link -or -not (Test-Path -LiteralPath $Script:ZoomShortcutPath)) {
+            $s.TargetPath = $link
+            $s.Save()
+            Write-Log "Saved the Zoom meeting shortcut in Preflight's folder."
+        }
+        return (Test-Path -LiteralPath $Script:ZoomShortcutPath)
+    } catch {
+        Write-Log "Couldn't save the Zoom meeting shortcut: $($_.Exception.Message)" "WARN"
+        return $false
+    }
 }
 
 # ----- LAYOUT FILE (window position/size/order/timing overrides) -------------
@@ -644,6 +718,603 @@ public class PreflightWindows {
     }
 }
 '@
+}
+
+# Zoom automation helper: window pictures, UI Automation, logo matching and
+# cursor clicks (see "ZOOM AUTOMATION"). If it can't load, Preflight still
+# runs and the Zoom automation switches fall back to the walkthrough.
+$Script:ZoomAutoAvailable = $false
+try {
+    if (-not ([System.Management.Automation.PSTypeName]'ZoomAuto').Type) {
+        Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes, WindowsBase -ErrorAction Stop
+        $zoomAutoRefs = @(
+            [System.Drawing.Bitmap].Assembly.Location,
+            [System.Windows.Automation.AutomationElement].Assembly.Location,
+            [System.Windows.Automation.ControlType].Assembly.Location,
+            [System.Windows.Rect].Assembly.Location,
+            [System.Linq.Enumerable].Assembly.Location
+        )
+        Add-Type -ReferencedAssemblies $zoomAutoRefs -ErrorAction Stop -TypeDefinition @'
+using System.Collections.Generic;
+using System.Drawing.Imaging;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Automation;
+using System;
+// Grey picture: one float per pixel, 0..255.
+public class ZGray {
+    public int W;
+    public int H;
+    public float[] P;
+    public ZGray(int w, int h) { W = w; H = h; P = new float[w * h]; }
+}
+
+// A logo match, in the searched picture's own pixels.
+public class ZMatch {
+    public bool Found;
+    public bool Ambiguous;
+    public int X;
+    public int Y;
+    public int W;
+    public int H;
+    public double Score;
+    public double Second;
+    public string Why;
+}
+
+// Logo matching by normalised cross-correlation on grey pictures. Brightness
+// and contrast changes don't affect the score; small size changes are
+// covered by trying several template sizes.
+public static class ZoomMatchCore {
+    public static ZGray Resize(ZGray s, int w, int h) {
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        ZGray d = new ZGray(w, h);
+        double fx = (double)s.W / w, fy = (double)s.H / h;
+        for (int y = 0; y < h; y++) {
+            double sy = (y + 0.5) * fy - 0.5;
+            if (sy < 0) sy = 0;
+            int y0 = (int)sy; if (y0 > s.H - 1) y0 = s.H - 1;
+            int y1 = y0 + 1 < s.H ? y0 + 1 : y0;
+            double ty = sy - y0;
+            for (int x = 0; x < w; x++) {
+                double sx = (x + 0.5) * fx - 0.5;
+                if (sx < 0) sx = 0;
+                int x0 = (int)sx; if (x0 > s.W - 1) x0 = s.W - 1;
+                int x1 = x0 + 1 < s.W ? x0 + 1 : x0;
+                double tx = sx - x0;
+                double a = s.P[y0 * s.W + x0] * (1 - tx) + s.P[y0 * s.W + x1] * tx;
+                double b = s.P[y1 * s.W + x0] * (1 - tx) + s.P[y1 * s.W + x1] * tx;
+                d.P[y * w + x] = (float)(a * (1 - ty) + b * ty);
+            }
+        }
+        return d;
+    }
+
+    class Cand { public int X; public int Y; public int W; public int H; public double S; public ZGray T; }
+
+    // Score of template t (mean-removed tz, its norm tn) at x,y in hay.
+    static double Score(ZGray hay, double[] sum, double[] sq, float[] tz, double tn, int tw, int th, int x, int y) {
+        int W1 = hay.W + 1;
+        int n = tw * th;
+        double s = sum[(y + th) * W1 + x + tw] - sum[y * W1 + x + tw] - sum[(y + th) * W1 + x] + sum[y * W1 + x];
+        double q = sq[(y + th) * W1 + x + tw] - sq[y * W1 + x + tw] - sq[(y + th) * W1 + x] + sq[y * W1 + x];
+        double var = q - s * s / n;
+        if (var < n * 4.0) return 0;          // flat area: nothing to match
+        double cross = 0;
+        for (int j = 0; j < th; j++) {
+            int hi = (y + j) * hay.W + x;
+            int ti = j * tw;
+            for (int i = 0; i < tw; i++) cross += hay.P[hi + i] * tz[ti + i];
+        }
+        return cross / (Math.Sqrt(var) * tn);
+    }
+
+    static void Integral(ZGray g, out double[] sum, out double[] sq) {
+        int W1 = g.W + 1;
+        sum = new double[W1 * (g.H + 1)];
+        sq = new double[W1 * (g.H + 1)];
+        for (int y = 0; y < g.H; y++) {
+            double rs = 0, rq = 0;
+            for (int x = 0; x < g.W; x++) {
+                double v = g.P[y * g.W + x];
+                rs += v; rq += v * v;
+                sum[(y + 1) * W1 + x + 1] = sum[y * W1 + x + 1] + rs;
+                sq[(y + 1) * W1 + x + 1] = sq[y * W1 + x + 1] + rq;
+            }
+        }
+    }
+
+    static float[] Zero(ZGray t, out double norm) {
+        double m = 0;
+        for (int i = 0; i < t.P.Length; i++) m += t.P[i];
+        m /= t.P.Length;
+        float[] z = new float[t.P.Length];
+        double n2 = 0;
+        for (int i = 0; i < z.Length; i++) { z[i] = (float)(t.P[i] - m); n2 += z[i] * z[i]; }
+        norm = Math.Sqrt(n2);
+        return z;
+    }
+
+    static List<Cand> Scan(ZGray hay, ZGray t, int rx, int ry, int rw, int rh, int keep) {
+        List<Cand> list = new List<Cand>();
+        double tn;
+        float[] tz = Zero(t, out tn);
+        if (tn < Math.Sqrt(t.P.Length) * 2.0) return list;   // flat template
+        double[] sum, sq;
+        Integral(hay, out sum, out sq);
+        int x0 = Math.Max(0, rx), y0 = Math.Max(0, ry);
+        int x1 = Math.Min(hay.W - t.W, rx + rw - t.W), y1 = Math.Min(hay.H - t.H, ry + rh - t.H);
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                double s = Score(hay, sum, sq, tz, tn, t.W, t.H, x, y);
+                if (s < 0.5) continue;
+                Insert(list, new Cand { X = x, Y = y, W = t.W, H = t.H, S = s }, keep);
+            }
+        }
+        return list;
+    }
+
+    // Keeps the best `keep` candidates, one per spot (non-maximum suppression).
+    static void Insert(List<Cand> list, Cand c, int keep) {
+        for (int i = 0; i < list.Count; i++) {
+            Cand o = list[i];
+            if (Math.Abs(o.X + o.W / 2 - (c.X + c.W / 2)) < Math.Max(2, Math.Min(o.W, c.W) / 2) &&
+                Math.Abs(o.Y + o.H / 2 - (c.Y + c.H / 2)) < Math.Max(2, Math.Min(o.H, c.H) / 2)) {
+                if (c.S > o.S) list[i] = c;
+                return;
+            }
+        }
+        list.Add(c);
+        list.Sort(delegate(Cand a, Cand b) { return b.S.CompareTo(a.S); });
+        if (list.Count > keep) list.RemoveAt(list.Count - 1);
+    }
+
+    // Region rx,ry,rw,rh in hay pixels (rw <= 0 = whole picture).
+    public static ZMatch Find(ZGray hay, ZGray tpl, double[] scales, double minScore, int rx, int ry, int rw, int rh) {
+        ZMatch r = new ZMatch();
+        if (rw <= 0 || rh <= 0) { rx = 0; ry = 0; rw = hay.W; rh = hay.H; }
+        ZGray hayHalf = Resize(hay, hay.W / 2, hay.H / 2);
+        List<Cand> all = new List<Cand>();
+        foreach (double sc in scales) {
+            int tw = (int)Math.Round(tpl.W * sc), th = (int)Math.Round(tpl.H * sc);
+            if (tw < 6 || th < 6 || tw > rw || th > rh) continue;
+            ZGray t = Resize(tpl, tw, th);
+            List<Cand> coarse;
+            bool half = tw >= 16 && th >= 16;
+            if (half) coarse = Scan(hayHalf, Resize(t, tw / 2, th / 2), rx / 2, ry / 2, rw / 2 + 1, rh / 2 + 1, 6);
+            else coarse = Scan(hay, t, rx, ry, rw, rh, 6);
+            foreach (Cand c in coarse) {
+                // Refine at full size around the coarse spot.
+                int cx = half ? c.X * 2 : c.X, cy = half ? c.Y * 2 : c.Y;
+                int pad = half ? 3 : 0;
+                List<Cand> fine = Scan(hay, t, cx - pad, cy - pad, tw + 2 * pad + 1, th + 2 * pad + 1, 1);
+                if (fine.Count > 0) { fine[0].T = t; Insert(all, fine[0], 10); }
+            }
+        }
+        if (all.Count == 0) { r.Why = "no likely match"; return r; }
+        Cand best = all[0];
+        r.X = best.X; r.Y = best.Y; r.W = best.W; r.H = best.H; r.Score = best.S;
+        r.Second = all.Count > 1 ? all[1].S : 0;
+        if (best.S < minScore) { r.Why = string.Format("best score {0:0.00} is under {1:0.00}", best.S, minScore); return r; }
+        if (r.Second >= minScore && best.S - r.Second < 0.05) {
+            r.Ambiguous = true;
+            r.Why = string.Format("two places match about equally ({0:0.00} and {1:0.00})", best.S, r.Second);
+            return r;
+        }
+        r.Found = true;
+        return r;
+    }
+}
+
+public class ZWin {
+    public IntPtr Handle;
+    public string Title;
+    public string ClassName;
+    public int ProcessId;
+    public bool Owned;
+    public int L; public int T; public int R; public int B;
+    public int Dpi;
+    public int Width { get { return R - L; } }
+    public int Height { get { return B - T; } }
+}
+
+// A button found on screen. Positions are physical screen pixels.
+public class ZHit {
+    public string Method;
+    public int L; public int T; public int W; public int H;
+    public int X { get { return L + W / 2; } }
+    public int Y { get { return T + H / 2; } }
+    public double Score;
+    public string Text;
+}
+
+public class ZFind {
+    public List<ZHit> Hits = new List<ZHit>();
+    public string Why;
+}
+
+// Everything Zoom automation needs from Windows: window lists and pictures,
+// UI Automation, and cursor clicks. All positions are physical pixels: the
+// calls that read or convert positions switch the thread to per-monitor DPI
+// awareness, so 100%, 125% and 150% scaling all give the same answers.
+public static class ZoomAuto {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr h, POINT p, uint flags);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+    const uint GW_OWNER = 4;
+    const uint CWP_SKIPINVISIBLE = 1, CWP_SKIPDISABLED = 2, CWP_SKIPTRANSPARENT = 4;
+    const uint WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101;
+    const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
+    const int SW_SHOWNOACTIVATE = 4;
+
+    // ----- DPI -----------------------------------------------------------------
+    static IntPtr EnterPhysical() {
+        try { return SetThreadDpiAwarenessContext(new IntPtr(-4)); }   // per-monitor v2
+        catch (EntryPointNotFoundException) { return IntPtr.Zero; }
+    }
+    static void Leave(IntPtr old) {
+        if (old == IntPtr.Zero) return;
+        try { SetThreadDpiAwarenessContext(old); } catch (EntryPointNotFoundException) { }
+    }
+    public static int WindowDpi(IntPtr h) {
+        try { uint d = GetDpiForWindow(h); return d > 0 ? (int)d : 96; }
+        catch (EntryPointNotFoundException) { return 96; }
+    }
+    public static int[] PhysicalRect(IntPtr h) {
+        IntPtr old = EnterPhysical();
+        try { RECT r; GetWindowRect(h, out r); return new int[] { r.Left, r.Top, r.Right, r.Bottom }; }
+        finally { Leave(old); }
+    }
+
+    // ----- Windows ---------------------------------------------------------------
+    // Every visible top-level window of these processes, menus and pop-ups included.
+    public static List<ZWin> Windows(int[] pids) {
+        HashSet<int> want = new HashSet<int>(pids);
+        List<ZWin> list = new List<ZWin>();
+        IntPtr old = EnterPhysical();
+        try {
+            EnumWindows(delegate(IntPtr h, IntPtr l) {
+                uint pid; GetWindowThreadProcessId(h, out pid);
+                if (!want.Contains((int)pid) || !IsWindowVisible(h)) return true;
+                RECT r; GetWindowRect(h, out r);
+                if (r.Right - r.Left < 8 || r.Bottom - r.Top < 8) return true;
+                StringBuilder t = new StringBuilder(512); GetWindowText(h, t, t.Capacity);
+                StringBuilder c = new StringBuilder(256); GetClassName(h, c, c.Capacity);
+                ZWin w = new ZWin();
+                w.Handle = h; w.Title = t.ToString(); w.ClassName = c.ToString(); w.ProcessId = (int)pid;
+                w.Owned = GetWindow(h, GW_OWNER) != IntPtr.Zero;
+                w.L = r.Left; w.T = r.Top; w.R = r.Right; w.B = r.Bottom;
+                w.Dpi = WindowDpi(h);
+                list.Add(w);
+                return true;
+            }, IntPtr.Zero);
+        } finally { Leave(old); }
+        return list;
+    }
+
+    public static bool Exists(IntPtr h) { return IsWindow(h) && IsWindowVisible(h); }
+
+    // Put a window in place without activating it. A minimized one is shown
+    // again first; nothing here ever minimizes.
+    public static void Place(IntPtr h, int x, int y, int w, int hgt) {
+        if (IsIconic(h)) ShowWindow(h, SW_SHOWNOACTIVATE);
+        SetWindowPos(h, IntPtr.Zero, x, y, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    // Raise a window above others without activating it (no focus change).
+    public static void RaiseNoActivate(IntPtr h) {
+        SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    // ----- Pictures ----------------------------------------------------------------
+    // The window as it looks, even when covered (PrintWindow, full content).
+    public static Bitmap Capture(IntPtr h) {
+        IntPtr old = EnterPhysical();
+        try {
+            RECT r; if (!GetWindowRect(h, out r)) return null;
+            int w = r.Right - r.Left, hgt = r.Bottom - r.Top;
+            if (w < 8 || hgt < 8) return null;
+            Bitmap b = new Bitmap(w, hgt, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(b)) {
+                IntPtr dc = g.GetHdc();
+                bool ok;
+                try { ok = PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); }   // 2 = PW_RENDERFULLCONTENT
+                if (!ok) { b.Dispose(); return null; }
+            }
+            return b;
+        } finally { Leave(old); }
+    }
+
+    public static bool IsBlank(Bitmap b) {
+        if (b == null) return true;
+        int min = 255, max = 0;
+        for (int j = 1; j < 40; j++) for (int i = 1; i < 40; i++) {
+            Color c = b.GetPixel(b.Width * i / 40, b.Height * j / 40);
+            int v = (c.R + c.G + c.B) / 3;
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+        return max - min < 8;
+    }
+
+    public static ZGray ToGray(Bitmap b) {
+        ZGray g = new ZGray(b.Width, b.Height);
+        BitmapData d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try {
+            byte[] row = new byte[d.Stride];
+            for (int y = 0; y < b.Height; y++) {
+                Marshal.Copy(new IntPtr(d.Scan0.ToInt64() + (long)y * d.Stride), row, 0, d.Stride);
+                for (int x = 0; x < b.Width; x++) {
+                    int o = x * 4;
+                    g.P[y * b.Width + x] = (float)(0.114 * row[o] + 0.587 * row[o + 1] + 0.299 * row[o + 2]);
+                }
+            }
+        } finally { b.UnlockBits(d); }
+        return g;
+    }
+
+    public static Bitmap Scale(Bitmap b, double f) {
+        Bitmap s = new Bitmap(Math.Max(1, (int)(b.Width * f)), Math.Max(1, (int)(b.Height * f)), PixelFormat.Format32bppArgb);
+        using (Graphics g = Graphics.FromImage(s)) {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.DrawImage(b, 0, 0, s.Width, s.Height);
+        }
+        return s;
+    }
+
+    // Mean grey difference of a box (picture pixels) between two pictures of
+    // the same window. Different sizes count as changed.
+    public static double Difference(Bitmap a, Bitmap b, int l, int t, int w, int h) {
+        if (a == null || b == null) return 255;
+        if (a.Width != b.Width || a.Height != b.Height) return 255;
+        if (w <= 0 || h <= 0) { l = 0; t = 0; w = a.Width; h = a.Height; }
+        l = Math.Max(0, l); t = Math.Max(0, t);
+        w = Math.Min(w, a.Width - l); h = Math.Min(h, a.Height - t);
+        if (w <= 0 || h <= 0) return 0;
+        double total = 0; int n = 0;
+        int step = Math.Max(1, Math.Min(w, h) / 40);
+        for (int y = t; y < t + h; y += step) for (int x = l; x < l + w; x += step) {
+            Color p = a.GetPixel(x, y), q = b.GetPixel(x, y);
+            total += Math.Abs((p.R + p.G + p.B) - (q.R + q.G + q.B)) / 3.0;
+            n++;
+        }
+        return n == 0 ? 0 : total / n;
+    }
+
+    // Logo search, run off the UI thread. Region in picture pixels.
+    public static Task<ZMatch> MatchAsync(Bitmap hay, string iconPath, double scale, double minScore, int rx, int ry, int rw, int rh) {
+        ZGray hg = ToGray(hay);
+        ZGray tg;
+        using (Bitmap icon = new Bitmap(iconPath)) { tg = ToGray(icon); }
+        double[] scales = new double[] { scale * 0.9, scale, scale * 1.1 };
+        return Task.Run(delegate() { return ZoomMatchCore.Find(hg, tg, scales, minScore, rx, ry, rw, rh); });
+    }
+
+    // ----- UI Automation (run off the UI thread) --------------------------------------
+    // Converts an element's rectangle to physical pixels, using the window's
+    // own rectangle in both systems.
+    static ZHit ToHit(System.Windows.Rect er, System.Windows.Rect root, int[] phys, string name) {
+        double fx = root.Width > 0 ? (phys[2] - phys[0]) / root.Width : 1;
+        double fy = root.Height > 0 ? (phys[3] - phys[1]) / root.Height : 1;
+        ZHit hit = new ZHit();
+        hit.Method = "uia";
+        hit.L = phys[0] + (int)Math.Round((er.X - root.X) * fx);
+        hit.T = phys[1] + (int)Math.Round((er.Y - root.Y) * fy);
+        hit.W = (int)Math.Round(er.Width * fx);
+        hit.H = (int)Math.Round(er.Height * fy);
+        hit.Score = 1;
+        hit.Text = name;
+        return hit;
+    }
+
+    static bool Inside(ZHit h, int[] region) {
+        if (region == null || region.Length < 4 || region[2] <= 0) return true;
+        return h.X >= region[0] && h.X < region[0] + region[2] && h.Y >= region[1] && h.Y < region[1] + region[3];
+    }
+
+    static bool Overlap(ZHit a, ZHit b) {
+        return (a.X >= b.L && a.X < b.L + b.W && a.Y >= b.T && a.Y < b.T + b.H) ||
+               (b.X >= a.L && b.X < a.L + a.W && b.Y >= a.T && b.Y < a.T + a.H);
+    }
+
+    // Elements named like `pattern` (and not `notPattern`), grouped so that a
+    // button and the text inside it count once. Region: physical x,y,w,h.
+    static List<KeyValuePair<ZHit, List<AutomationElement>>> Groups(IntPtr h, string pattern, string notPattern, int[] region, out string why) {
+        why = null;
+        List<KeyValuePair<ZHit, List<AutomationElement>>> groups = new List<KeyValuePair<ZHit, List<AutomationElement>>>();
+        IntPtr old = EnterPhysical();
+        try {
+            int[] phys = PhysicalRect(h);
+            AutomationElement root = AutomationElement.FromHandle(h);
+            System.Windows.Rect rr = root.Current.BoundingRectangle;
+            Regex yes = new Regex(pattern, RegexOptions.IgnoreCase);
+            Regex no = string.IsNullOrEmpty(notPattern) ? null : new Regex(notPattern, RegexOptions.IgnoreCase);
+            foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, Condition.TrueCondition)) {
+                AutomationElement.AutomationElementInformation cur;
+                try { cur = el.Current; } catch (ElementNotAvailableException) { continue; }
+                string name = cur.Name;
+                if (string.IsNullOrEmpty(name) || !yes.IsMatch(name.Trim())) continue;
+                if (no != null && no.IsMatch(name)) continue;
+                if (!cur.IsEnabled || cur.IsOffscreen || cur.BoundingRectangle.IsEmpty) continue;
+                ZHit hit = ToHit(cur.BoundingRectangle, rr, phys, name.Trim());
+                if (!Inside(hit, region)) continue;
+                bool merged = false;
+                for (int i = 0; i < groups.Count; i++) {
+                    if (Overlap(groups[i].Key, hit)) {
+                        groups[i].Value.Add(el);
+                        if (hit.W * hit.H > groups[i].Key.W * groups[i].Key.H)
+                            groups[i] = new KeyValuePair<ZHit, List<AutomationElement>>(hit, groups[i].Value);
+                        merged = true; break;
+                    }
+                }
+                if (!merged) groups.Add(new KeyValuePair<ZHit, List<AutomationElement>>(hit, new List<AutomationElement> { el }));
+            }
+        } catch (Exception e) { why = e.Message; }
+        finally { Leave(old); }
+        return groups;
+    }
+
+    public static Task<ZFind> UiaFindAsync(IntPtr h, string pattern, string notPattern, int[] region) {
+        return Task.Run(delegate() {
+            ZFind f = new ZFind();
+            string why;
+            foreach (KeyValuePair<ZHit, List<AutomationElement>> g in Groups(h, pattern, notPattern, region, out why)) f.Hits.Add(g.Key);
+            f.Why = why;
+            return f;
+        });
+    }
+
+    // Presses the one element named like `pattern` with its own action.
+    // Returns the action used, or "" when there isn't exactly one, or it has none.
+    public static Task<string> UiaPressAsync(IntPtr h, string pattern, string notPattern, int[] region) {
+        return Task.Run(delegate() {
+            string why;
+            List<KeyValuePair<ZHit, List<AutomationElement>>> groups = Groups(h, pattern, notPattern, region, out why);
+            if (groups.Count != 1) return "";
+            foreach (AutomationElement el in groups[0].Value) {
+                object p;
+                try {
+                    if (el.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); return "Invoke"; }
+                    if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) { ((SelectionItemPattern)p).Select(); return "Select"; }
+                    if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out p)) { ((ExpandCollapsePattern)p).Expand(); return "Expand"; }
+                    if (el.TryGetCurrentPattern(TogglePattern.Pattern, out p)) { ((TogglePattern)p).Toggle(); return "Toggle"; }
+                } catch (Exception) { return ""; }
+            }
+            return "";
+        });
+    }
+
+    // A click sent to the window itself, at a physical screen point: the mouse
+    // doesn't move, and the window can be covered.
+    public static void PostClick(IntPtr top, int sx, int sy) {
+        IntPtr old = EnterPhysical();
+        try {
+            IntPtr t = top; POINT p;
+            for (int i = 0; i < 20; i++) {
+                p.X = sx; p.Y = sy; ScreenToClient(t, ref p);
+                IntPtr c = ChildWindowFromPointEx(t, p, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
+                if (c == IntPtr.Zero || c == t) break;
+                t = c;
+            }
+            p.X = sx; p.Y = sy; ScreenToClient(t, ref p);
+            IntPtr l = new IntPtr((p.Y << 16) | (p.X & 0xFFFF));
+            PostMessage(t, WM_MOUSEMOVE, IntPtr.Zero, l); System.Threading.Thread.Sleep(60);
+            PostMessage(t, WM_LBUTTONDOWN, new IntPtr(1), l); System.Threading.Thread.Sleep(70);
+            PostMessage(t, WM_LBUTTONUP, IntPtr.Zero, l);
+        } finally { Leave(old); }
+    }
+
+    // For a browser page: presses the first button or link named like
+    // `pattern`, never a tab or the page itself. null when there is none;
+    // Method is "" when it has no action of its own, so the cursor can click.
+    public static Task<ZHit> UiaPressButtonAsync(IntPtr h, string pattern) {
+        return Task.Run(delegate() {
+            IntPtr old = EnterPhysical();
+            try {
+                Regex yes = new Regex(pattern, RegexOptions.IgnoreCase);
+                AutomationElement root = AutomationElement.FromHandle(h);
+                Condition kinds = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink));
+                foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, kinds)) {
+                    AutomationElement.AutomationElementInformation cur;
+                    try { cur = el.Current; } catch (ElementNotAvailableException) { continue; }
+                    if (string.IsNullOrEmpty(cur.Name) || !yes.IsMatch(cur.Name.Trim())) continue;
+                    if (!cur.IsEnabled || cur.IsOffscreen || cur.BoundingRectangle.IsEmpty) continue;
+                    ZHit hit = ToHit(cur.BoundingRectangle, root.Current.BoundingRectangle, PhysicalRect(h), cur.Name.Trim());
+                    hit.Method = "";
+                    object p;
+                    if (el.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); hit.Method = "Invoke"; }
+                    return hit;
+                }
+                return (ZHit)null;
+            } finally { Leave(old); }
+        });
+    }
+
+    // True when any element or window of these processes is named like `pattern`.
+    public static Task<string> UiaAnyNameAsync(int[] pids, string pattern) {
+        return Task.Run(delegate() {
+            Regex yes = new Regex(pattern, RegexOptions.IgnoreCase);
+            foreach (ZWin w in Windows(pids)) {
+                if (yes.IsMatch(w.Title)) return w.Title;
+                try {
+                    AutomationElement root = AutomationElement.FromHandle(w.Handle);
+                    foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, Condition.TrueCondition)) {
+                        string n; bool hidden;
+                        try { n = el.Current.Name; hidden = el.Current.IsOffscreen; } catch (ElementNotAvailableException) { continue; }
+                        if (!hidden && !string.IsNullOrEmpty(n) && yes.IsMatch(n)) return n;
+                    }
+                } catch (Exception) { }
+            }
+            return "";
+        });
+    }
+
+    // ----- Cursor clicks --------------------------------------------------------------
+    // A real click with the cursor at a physical screen point; the cursor
+    // then goes back. Only when the window under the point belongs to the
+    // same process as `top`, so never on Preflight or anything covering
+    // Zoom. Returns "" when it didn't click.
+    public static string CursorClick(IntPtr top, int sx, int sy) {
+        IntPtr old = EnterPhysical();
+        try {
+            POINT p; p.X = sx; p.Y = sy;
+            IntPtr under = WindowFromPoint(p);
+            IntPtr root = under == IntPtr.Zero ? IntPtr.Zero : GetAncestor(under, 2);   // GA_ROOT
+            uint want, got = 0;
+            GetWindowThreadProcessId(top, out want);
+            if (root != IntPtr.Zero) GetWindowThreadProcessId(root, out got);
+            if (root == IntPtr.Zero || got != want) return "";
+            POINT back; GetCursorPos(out back);
+            SetCursorPos(sx, sy);
+            System.Threading.Thread.Sleep(80);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);   // left down
+            System.Threading.Thread.Sleep(60);
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);   // left up
+            System.Threading.Thread.Sleep(80);
+            SetCursorPos(back.X, back.Y);
+            return string.Format("cursor at {0},{1} on window 0x{2:X}", sx, sy, under.ToInt64());
+        } finally { Leave(old); }
+    }
+
+    // Escape, posted to a window (closes a Zoom menu without focusing it).
+    public static void PostEscape(IntPtr h) {
+        PostMessage(h, WM_KEYDOWN, new IntPtr(0x1B), new IntPtr(0x00010001));
+        PostMessage(h, WM_KEYUP, new IntPtr(0x1B), new IntPtr(unchecked((int)0xC0010001)));
+    }
+}
+'@
+    }
+    $Script:ZoomAutoAvailable = $true
+} catch {
+    $Script:ZoomAutoLoadError = $_.Exception.Message
 }
 
 # ----- BACKGROUND HARDWARE POLLING -------------------------------------------
@@ -1407,7 +2078,7 @@ $xaml = @'
     <!-- EMEET SETUP SCREEN (only shown when EmeetIntegMode is on) -->
     <Grid x:Name="ScreenEmeetSetup" Grid.Row="1" Grid.Column="1" Visibility="Collapsed">
       <!-- Left-aligned and width-constrained on purpose: EMEET STUDIO opens at
-           (786,180) sized 1140x619 on a 1080p screen, so this card stays clear
+           (786,420) sized 1140x619 on a 1080p screen, so this card stays clear
            of that area instead of centering across the whole screen. -->
       <StackPanel HorizontalAlignment="Left" VerticalAlignment="Center" Margin="40,0,0,0" Width="620">
 
@@ -1849,6 +2520,52 @@ $xaml = @'
                     <Grid MinHeight="64">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                       <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="Start the Zoom meeting for me" Foreground="#E8EDF6" FontSize="16"/>
+                        <TextBlock Text="When hosting, Zoom opens together with Preflight, and Preflight starts the meeting from its link. Zoom must already be signed in" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <CheckBox x:Name="SetZoomAutoStart" Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" VerticalAlignment="Center"
+                                AutomationProperties.Name="Start the Zoom meeting for me"/>
+                    </Grid>
+                    <StackPanel x:Name="SetZoomLinkPanel" Visibility="Collapsed" Margin="0,4,0,16">
+                      <TextBlock Text="Zoom meeting link. In Zoom, copy the meeting's invite link and paste it here" Foreground="#9AA6BE" FontSize="14" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                      <TextBox x:Name="SetZoomMeetingLink" Style="{StaticResource SettingsTextBox}" AutomationProperties.Name="Zoom meeting link"/>
+                      <TextBlock x:Name="SetZoomLinkError" Visibility="Collapsed" Foreground="#FF6B5E" FontSize="14" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    </StackPanel>
+                    <Border Height="1" Background="#2A3550"/>
+                    <Grid MinHeight="64">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="Share the computer audio for me" Foreground="#E8EDF6" FontSize="16"/>
+                        <TextBlock Text="Adds a Share computer audio button. Preflight then does Alt+S, Others, Computer audio and Share in Zoom, behind its own window" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <CheckBox x:Name="SetZoomAutoShare" Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" VerticalAlignment="Center"
+                                AutomationProperties.Name="Share the computer audio for me"/>
+                    </Grid>
+                    <Border Height="1" Background="#2A3550"/>
+                    <Grid MinHeight="64">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="Text and logo search" Foreground="#E8EDF6" FontSize="16"/>
+                        <TextBlock Text="Lets Preflight find Zoom's buttons by reading their text and matching their logos when Windows can't name them. A little slower" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <CheckBox x:Name="SetZoomSmartSearch" Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" VerticalAlignment="Center"
+                                AutomationProperties.Name="Text and logo search"/>
+                    </Grid>
+                    <StackPanel Margin="0,4,0,16">
+                      <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnZoomTestSearch" Content="Test Zoom search" Style="{StaticResource BtnShowHow}" Margin="0,0,12,0"
+                                ToolTip="Clicks nothing. Lists the Zoom buttons Preflight can find right now, and how."/>
+                        <Button x:Name="BtnZoomTestClick" Content="Test click" Style="{StaticResource BtnShowHow}"
+                                ToolTip="Opens and closes the small menu beside New meeting. Doesn't start a meeting."/>
+                      </StackPanel>
+                      <TextBox x:Name="ZoomTestResult" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="320"
+                               VerticalScrollBarVisibility="Auto" Margin="0,12,0,0" Padding="12" FontFamily="Consolas" FontSize="13"
+                               Background="#121A2B" Foreground="#E8EDF6" BorderBrush="#2A3550"/>
+                    </StackPanel>
+                    <Border Height="1" Background="#2A3550"/>
+                    <Grid MinHeight="64">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
                         <TextBlock Text="Separate OBS scenes for Midweek and Weekend" Foreground="#E8EDF6" FontSize="16" TextWrapping="Wrap"/>
                         <TextBlock Text="Turn on if your scene collection has one scene for each meeting" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
                       </StackPanel>
@@ -2258,6 +2975,15 @@ $Script:headerVersion.Text        = "Version $($Script:AppVersion)"
 
 $Script:setCongregationName       = $Script:window.FindName("SetCongregationName")
 $Script:setZoomHosting            = $Script:window.FindName("SetZoomHosting")
+$Script:setZoomAutoStart          = $Script:window.FindName("SetZoomAutoStart")
+$Script:setZoomAutoShare          = $Script:window.FindName("SetZoomAutoShare")
+$Script:setZoomLinkPanel          = $Script:window.FindName("SetZoomLinkPanel")
+$Script:setZoomMeetingLink        = $Script:window.FindName("SetZoomMeetingLink")
+$Script:setZoomLinkError          = $Script:window.FindName("SetZoomLinkError")
+$Script:setZoomSmartSearch        = $Script:window.FindName("SetZoomSmartSearch")
+$Script:btnZoomTestSearch         = $Script:window.FindName("BtnZoomTestSearch")
+$Script:btnZoomTestClick          = $Script:window.FindName("BtnZoomTestClick")
+$Script:zoomTestResult            = $Script:window.FindName("ZoomTestResult")
 $Script:setObsScenes              = $Script:window.FindName("SetObsScenes")
 $Script:setObsSceneNamesPanel     = $Script:window.FindName("SetObsSceneNamesPanel")
 $Script:setObsSceneWeekend        = $Script:window.FindName("SetObsSceneWeekend")
@@ -2469,7 +3195,7 @@ function Update-MainSubway {
         $lbl = $labels[$sec.Id]
         if (-not $lbl) { $lbl = @($sec.Name.ToUpper(), $sec.Name.Substring(0,1)) }
         [void]$Script:subwayTrack.Children.Add((Build-SubwayStop $lbl[0] $state $lbl[1]))
-        [void]$Script:subwayTrack.Children.Add((Build-SubwayLine (if ($state -eq 'done') {'done'} elseif ($state -eq 'active') {'active'} else {'pending'})))
+        [void]$Script:subwayTrack.Children.Add((Build-SubwayLine $(if ($state -eq 'done') {'done'} elseif ($state -eq 'active') {'active'} else {'pending'})))
     }
 
     $detState = if ($Script:screenDetection.Visibility -eq 'Visible' -and $Script:State.AllHwReady) { 'done'   }
@@ -2566,11 +3292,19 @@ function Set-MeetingTypeBadge {
     $Script:meetingTypeBadge.Visibility = 'Visible'
 }
 
+function Test-ZoomShareOffered {
+    # On "Have you shared computer audio?", Yes becomes Share computer audio
+    # until Preflight has tried it. If it couldn't, the plain question is back.
+    return ($Script:Sections[$Script:State.SectionIdx].Id -eq 'zoom' -and $Script:State.QuestionIdx -eq 1 -and
+            $Script:Config.ZoomAutoShareAudio -and -not $Script:State.ZoomShareTried)
+}
+
 function Show-CurrentQuestion {
     $sec = $Script:Sections[$Script:State.SectionIdx]
     $q   = $sec.Questions[$Script:State.QuestionIdx]
 
-    $Script:window.Topmost = ($sec.Id -ne 'zoom')
+    # On top throughout, except while the operator has to do something in Zoom.
+    $Script:window.Topmost = ($sec.Id -ne 'zoom' -or (Test-ZoomShareOffered))
 
     $Script:sectionBadgeText.Text = $sec.Name
     $Script:questionCounter.Text  = "  —  $($Script:State.QuestionIdx + 1) of $($sec.Questions.Count)"
@@ -2582,6 +3316,13 @@ function Show-CurrentQuestion {
     if ($sec.Type -eq 'video') {
         $Script:questionText.Text    = $q.Text
         $Script:questionSubtext.Text = $q.Sub
+        $Script:btnYes.Visibility    = 'Visible'
+        $Script:btnYes.Content       = 'Yes'
+        if (Test-ZoomShareOffered) {
+            $Script:questionText.Text    = "Share the computer audio"
+            $Script:questionSubtext.Text = "$($q.Sub) Click the button and Preflight does it in Zoom, behind this window."
+            $Script:btnYes.Content       = "Share computer audio"
+        }
         $hasVid = $q.ContainsKey('Video') -and $q.Video -and (Test-Path (Join-Path $Script:MediaFolder $q.Video))
         $Script:btnShowHow.Visibility       = if ($hasVid) { 'Visible' } else { 'Collapsed' }
         $Script:questionCardZoom.Visibility = 'Visible'
@@ -2741,9 +3482,10 @@ function Invoke-ZoomStep {
         }
         $zp = Find-AppMainWindow -ProcessNames $Script:Config.ZoomProcessNames -TimeoutSeconds 20 -TitleContains "Meeting"
         if ($zp) {
-            $Script:window.Topmost = $false
+            # Zoom gets the keyboard for Alt+U, but stays behind Preflight.
             [Win32Native]::AllowSetForegroundWindow([Win32Native]::ASFW_ANY) | Out-Null
             [Win32Native]::SetForegroundWindow($zp.MainWindowHandle) | Out-Null
+            Set-PreflightCover
             Start-Sleep -Milliseconds $Script:Config.ZoomFocusSettle
             [System.Windows.Forms.SendKeys]::SendWait("%u")
             Write-Log "Alt+U sent to Zoom."
@@ -2857,6 +3599,1036 @@ function Send-EmeetAutoClicks {
     Write-Log "EMEET STUDIO virtual-camera click sequence complete."
     Set-EmeetVcamStatus "The virtual camera is on."
     Start-Sleep -Milliseconds $c.EmeetAfterClicksMs
+}
+
+# ----- ZOOM AUTOMATION (Settings > General > Meeting) ------------------------
+# Three switches, all off unless turned on:
+#   ZoomAutoStart       Start the Zoom meeting for me (host only)
+#   ZoomAutoShareAudio  Share the computer audio for me
+#   ZoomSmartSearch     Text and logo search
+#
+# Finding a button (Find-ZoomTarget) tries, in order, and logs which worked:
+#   1. its name, through Windows UI Automation
+#   2. its text, read by Windows' own OCR (Windows.Media.Ocr)      } only with Text
+#   3. its logo, matched against media\zoom-icons\<Icon>.png       } and logo search
+#   4. a fixed position from Preflight.conf (ZoomPoints), only if one is set
+# More than one possible match counts as not found: Preflight never guesses.
+# Pictures come from PrintWindow, so Zoom can stay behind Preflight.
+#
+# Clicking (Invoke-ZoomPress):
+#   1. the button's own action, through UI Automation (when that found it)
+#   2. a real click with the cursor, which then goes back where it was --
+#      only where the spot shows Zoom. Preflight moves beside Zoom
+#      (Clear-ZoomArea) so it never covers it.
+# The second is tried only when the first certainly did nothing, so nothing
+# is ever pressed twice. Each step checks for its result, with a time limit.
+# Anything that fails stops the sequence and goes back to the walkthrough.
+
+# What each button is called, looks like and where it sits. Uia and Text are
+# regular expressions (Text is matched lower-case, against whole words read
+# by OCR). Region is part of the window, as fractions. Anchor: a position
+# next to another button's text (or, without text, the button itself), in
+# pixels at 100% scaling.
+$Script:ZoomTargets = [ordered]@{
+    # ClickDY: found by name or text, click this far below (negative: above)
+    # the label, at 100% scaling. New meeting's label sits under its icon.
+    NewMeeting      = @{ Label = "New meeting";                     Uia = '^new meeting$';                 Text = @('^new meeting$');                  Icon = 'new-meeting'
+                         ClickDY = -45 }
+    NewMeetingArrow = @{ Label = "the small arrow beside New meeting"; Uia = '^(more options for new meeting|new meeting (options|menu|arrow|dropdown))$'; Icon = 'new-meeting-arrow'
+                         Anchor = @{ Target = 'NewMeeting'; DX = 14; DY = 0 } }
+    ShareToolbar    = @{ Label = "Share";                           Uia = '^share( screen)?$'; UiaNot = 'stop|option|arrow|more|pause'; Text = @('^share$'); Icon = 'share'
+                         Region = @{ X = 0; Y = 0.8; W = 1; H = 0.2 } }
+    ShareAdvanced   = @{ Label = "Others";                          Uia = '^(advanced|others?)$';          Text = @('^advanced$', '^others?$');          Icon = 'share-advanced'
+                         Region = @{ X = 0; Y = 0; W = 1; H = 0.12 } }
+    ComputerAudio   = @{ Label = "Computer audio";                  Uia = '^computer\s+(audio|sound)$';    Text = @('^computer (audio|sound)$', '^computer$'); Icon = 'computer-audio' }
+    AudioArrow      = @{ Label = "the small arrow beside Computer audio"; Uia = '^computer (audio|sound) (options|menu|arrow|dropdown)$'; Icon = 'audio-arrow'
+                         Anchor = @{ Target = 'ComputerAudio'; DX = 18; DY = 0 } }
+    Stereo          = @{ Label = "Stereo (high-fidelity)";          Uia = '^stereo';                       Text = @('^stereo( \(?high[- ]?fidelity\)?)?$'); Icon = 'stereo' }
+    ShareButton     = @{ Label = "the blue Share button";           Uia = '^share$';                       Text = @('^share$');                        Icon = 'share-button'
+                         Region = @{ X = 0; Y = 0.75; W = 1; H = 0.25 } }
+}
+$Script:ZoomIconFolder   = Join-Path $Script:MediaFolder "zoom-icons"
+$Script:ZoomSharingNames = '\byou are sharing\b|\byou.re sharing\b|sharing computer (audio|sound)|my computer sound|\bstop share\b|\bstop sharing\b'
+
+# ----- Waiting without freezing Preflight -----------------------------------
+function Wait-UiMs {
+    param([int]$Ms)
+    $end = (Get-Date).AddMilliseconds($Ms)
+    do { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } while ((Get-Date) -lt $end)
+}
+
+function Wait-UiTask {
+    param($Task, [int]$TimeoutSeconds = 60)
+    $end = (Get-Date).AddSeconds($TimeoutSeconds)
+    while (-not $Task.IsCompleted) {
+        if ((Get-Date) -gt $end) { throw "took longer than $TimeoutSeconds seconds" }
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 20
+    }
+    if ($Task.IsFaulted) { throw $Task.Exception.GetBaseException() }
+    return $Task.Result
+}
+
+function Wait-ZoomCondition {
+    param([scriptblock]$Condition, [int]$Seconds)
+    $end = (Get-Date).AddSeconds($Seconds)
+    do {
+        if (& $Condition) { return $true }
+        Wait-UiMs 400
+    } while ((Get-Date) -lt $end)
+    return [bool](& $Condition)
+}
+
+# ----- Zoom's windows ------------------------------------------------------------
+function Get-ZoomWindow {
+    # Meeting / Connecting / Home window, or $null.
+    param([ValidateSet('Meeting','Connecting','Home')][string]$Kind, [array]$Windows)
+    if (-not $PSBoundParameters.ContainsKey('Windows')) {
+        $ids = @(Get-ZoomProcessIds)
+        if (-not $ids.Count) { return $null }
+        $Windows = @([PreflightWindows]::ForProcesses([int[]]$ids))
+    }
+    foreach ($w in $Windows) {
+        if (-not $w.Visible) { continue }
+        $found = if     ($w.Title -match 'Connecting')                                        { 'Connecting' }
+                 elseif ($w.Title -match 'Meeting' -and $w.Title -notmatch 'Schedule|Join|Return') { 'Meeting' }
+                 elseif ($w.Title -match '^Zoom( Workplace)?( - .*)?$')                       { 'Home' }
+                 else                                                                         { '' }
+        if ($found -eq $Kind) { return $w }
+    }
+    return $null
+}
+
+function Wait-ZoomWindow {
+    param([string]$Kind, [int]$TimeoutSeconds)
+    $end = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $w = Get-ZoomWindow -Kind $Kind
+        if ($w) { return $w }
+        Wait-UiMs 500
+    } while ((Get-Date) -lt $end)
+    return $null
+}
+
+function Get-ZoomProcessIds {
+    return @(Get-Process -Name $Script:Config.ZoomProcessNames -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+}
+
+# Every visible Zoom window, menus and pop-ups included (physical pixels).
+function Get-ZoomAllWindows {
+    $ids = @(Get-ZoomProcessIds)
+    if (-not $ids.Count) { return @() }
+    return @([ZoomAuto]::Windows([int[]]$ids))
+}
+
+function Get-ZoomWindowKey {
+    return ((Get-ZoomAllWindows | ForEach-Object { [int64]$_.Handle } | Sort-Object) -join ',')
+}
+
+# Zoom's "Select a window or an application that you want to share" window.
+function Find-ZoomShareWindow {
+    return (Get-ZoomAllWindows | Where-Object { $_.Title -match 'want to share|select a window' } | Select-Object -First 1)
+}
+
+# Keeps a Zoom window where Preflight expects it, without activating it.
+function Set-ZoomPlace {
+    param([IntPtr]$Handle, $Rect)
+    [ZoomAuto]::Place($Handle, $Rect.X, $Rect.Y, $Rect.W, $Rect.H)
+}
+
+# ----- Pictures --------------------------------------------------------------------
+# The window as it looks, even when covered. A blank picture gets one retry
+# with Zoom raised (not activated). Zoom is never minimized.
+function Get-ZoomPicture {
+    param([IntPtr]$Handle)
+    $b = [ZoomAuto]::Capture($Handle)
+    if (-not [ZoomAuto]::IsBlank($b)) { return $b }
+    if ($b) { $b.Dispose() }
+    Write-Log "Zoom's window came out blank -- raising it, without activating it, and trying again."
+    [ZoomAuto]::RaiseNoActivate($Handle)
+    Wait-UiMs 500
+    $b = [ZoomAuto]::Capture($Handle)
+    if (-not [ZoomAuto]::IsBlank($b)) { return $b }
+    if ($b) { $b.Dispose() }
+    Write-Log "Zoom's window still came out blank, so text and logo search can't be used." "WARN"
+    return $null
+}
+
+function Get-CachedZoomPicture {
+    param([IntPtr]$Handle, [hashtable]$Cache)
+    $k = "pic:$([int64]$Handle)"
+    if (-not $Cache.ContainsKey($k)) { $Cache[$k] = Get-ZoomPicture $Handle }
+    return $Cache[$k]
+}
+
+function Clear-ZoomCache {
+    param([hashtable]$Cache)
+    foreach ($k in @($Cache.Keys)) { if ($k -like 'pic:*' -and $Cache[$k]) { $Cache[$k].Dispose() } }
+    $Cache.Clear()
+}
+
+# ----- Text (Windows OCR) ----------------------------------------------------------
+$Script:ZoomOcr = $null       # the engine, or 'none' once it's known not to work
+function Get-ZoomOcrEngine {
+    if ($Script:ZoomOcr -eq 'none') { return $null }
+    if ($Script:ZoomOcr) { return $Script:ZoomOcr }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+        $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+        $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+        $en = @([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Where-Object { $_.LanguageTag -like 'en*' }) | Select-Object -First 1
+        if (-not $en) {
+            Write-Log "Text search: Windows has no English OCR language installed, so it's skipped." "WARN"
+            $Script:ZoomOcr = 'none'; return $null
+        }
+        $Script:ZoomOcrAsTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+            $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+        $Script:ZoomOcr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($en)
+        if (-not $Script:ZoomOcr -or -not $Script:ZoomOcrAsTask) { throw "the OCR engine didn't start" }
+        Write-Log "Text search: using Windows OCR ($($en.LanguageTag))."
+        return $Script:ZoomOcr
+    } catch {
+        Write-Log "Text search: Windows OCR isn't available ($($_.Exception.Message)), so it's skipped." "WARN"
+        $Script:ZoomOcr = 'none'
+        return $null
+    }
+}
+
+function Wait-WinRt {
+    param($Operation, [type]$ResultType)
+    $task = $Script:ZoomOcrAsTask.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
+    return (Wait-UiTask $task 30)
+}
+
+# Lines of words read from a picture, positions in the picture's pixels.
+# $null when OCR isn't available.
+function Read-ZoomText {
+    param([System.Drawing.Bitmap]$Picture)
+    $engine = Get-ZoomOcrEngine
+    if (-not $engine) { return $null }
+    # Zoom's small text reads better enlarged, within OCR's size limit.
+    $f = [Math]::Min(2.0, ([Windows.Media.Ocr.OcrEngine]::MaxImageDimension - 8) / [double][Math]::Max($Picture.Width, $Picture.Height))
+    $big = [ZoomAuto]::Scale($Picture, $f)
+    $ms = New-Object System.IO.MemoryStream
+    try {
+        $big.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $ms.Position = 0
+        $stream  = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms)
+        $decoder = Wait-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $soft    = Wait-WinRt ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $result  = Wait-WinRt ($engine.RecognizeAsync($soft)) ([Windows.Media.Ocr.OcrResult])
+    } finally { $big.Dispose(); $ms.Dispose() }
+    $lines = New-Object System.Collections.ArrayList
+    foreach ($line in $result.Lines) {
+        $words = @(foreach ($w in $line.Words) {
+            $r = $w.BoundingRect
+            [pscustomobject]@{ Text = $w.Text; L = $r.X / $f; T = $r.Y / $f; W = $r.Width / $f; H = $r.Height / $f }
+        })
+        [void]$lines.Add([pscustomobject]@{ Words = $words })
+    }
+    return ,$lines
+}
+
+function Get-CachedZoomText {
+    param([IntPtr]$Handle, [hashtable]$Cache, $Picture)
+    $k = "ocr:$([int64]$Handle)"
+    if (-not $Cache.ContainsKey($k)) { $Cache[$k] = Read-ZoomText $Picture }
+    if ($null -eq $Cache[$k]) { return $null }
+    return ,$Cache[$k]
+}
+
+# Boxes that overlap (one's centre inside the other) count as one; the
+# bigger box is kept.
+function Merge-ZoomBoxes {
+    param($Boxes)
+    $out = New-Object System.Collections.ArrayList
+    foreach ($b in $Boxes) {
+        $cx = $b.L + $b.W / 2; $cy = $b.T + $b.H / 2
+        $same = $null
+        foreach ($o in $out) {
+            $ox = $o.L + $o.W / 2; $oy = $o.T + $o.H / 2
+            if (($cx -ge $o.L -and $cx -le $o.L + $o.W -and $cy -ge $o.T -and $cy -le $o.T + $o.H) -or
+                ($ox -ge $b.L -and $ox -le $b.L + $b.W -and $oy -ge $b.T -and $oy -le $b.T + $b.H)) { $same = $o; break }
+        }
+        if (-not $same) { [void]$out.Add($b) }
+        elseif ($b.W * $b.H -gt $same.W * $same.H) { $out[$out.IndexOf($same)] = $b }
+    }
+    return ,$out
+}
+
+# Every run of up to 5 words in a line whose text matches one of the
+# patterns, with its centre inside Region (picture pixels, or $null).
+function Find-ZoomTextBoxes {
+    param($Lines, [string[]]$Patterns, $Region)
+    $found = New-Object System.Collections.ArrayList
+    foreach ($line in $Lines) {
+        $w = @($line.Words)
+        for ($i = 0; $i -lt $w.Count; $i++) {
+            for ($n = 1; $n -le [Math]::Min(5, $w.Count - $i); $n++) {
+                $span = @($w[$i..($i + $n - 1)])
+                $text = ((@($span | ForEach-Object { $_.Text }) -join ' ').ToLowerInvariant() -replace '\s+', ' ').Trim()
+                $hit = $false
+                foreach ($p in $Patterns) { if ($text -match $p) { $hit = $true; break } }
+                if (-not $hit) { continue }
+                $l = ($span | Measure-Object -Property L -Minimum).Minimum
+                $t = ($span | Measure-Object -Property T -Minimum).Minimum
+                $r = ($span | ForEach-Object { $_.L + $_.W } | Measure-Object -Maximum).Maximum
+                $b = ($span | ForEach-Object { $_.T + $_.H } | Measure-Object -Maximum).Maximum
+                $box = [pscustomobject]@{ L = $l; T = $t; W = $r - $l; H = $b - $t; Text = $text }
+                $cx = $l + $box.W / 2; $cy = $t + $box.H / 2
+                if ($Region -and -not ($cx -ge $Region.L -and $cx -lt $Region.L + $Region.W -and $cy -ge $Region.T -and $cy -lt $Region.T + $Region.H)) { continue }
+                [void]$found.Add($box)
+            }
+        }
+    }
+    return (Merge-ZoomBoxes $found)
+}
+
+# ----- Finding a button -------------------------------------------------------------
+function New-ZoomHit {
+    param([string]$Key, [IntPtr]$Handle, [string]$Method, [double]$L, [double]$T, [double]$W, [double]$H, [double]$Score, [string]$Text)
+    return [pscustomobject]@{
+        Found = $true; Key = $Key; Label = $Script:ZoomTargets[$Key].Label; Handle = $Handle; Method = $Method
+        L = [int][Math]::Round($L); T = [int][Math]::Round($T); W = [int][Math]::Round($W); H = [int][Math]::Round($H)
+        X = [int][Math]::Round($L + $W / 2); Y = [int][Math]::Round($T + $H / 2); Score = $Score; Text = $Text; Attempts = @()
+    }
+}
+
+# Finds one button in one Zoom window. Returns a hit (Found = $true, with
+# screen position in physical pixels) or Found = $false with Why. -All runs
+# every method and lists each in Attempts (for the Settings test).
+function Find-ZoomTarget {
+    param([string]$Key, [IntPtr]$Handle, [hashtable]$Cache = @{}, [switch]$All, [switch]$Smart, [switch]$NoAnchor, [switch]$Quiet, [switch]$NoShift, [switch]$NoFixed)
+    $t = $Script:ZoomTargets[$Key]
+    $rect = [ZoomAuto]::PhysicalRect($Handle)
+    $ww = $rect[2] - $rect[0]; $wh = $rect[3] - $rect[1]
+    $scale = [ZoomAuto]::WindowDpi($Handle) / 96.0
+    $region = $null; $screenRegion = [int[]]@(0, 0, 0, 0)
+    if ($t.Region) {
+        $region = @{ L = $ww * $t.Region.X; T = $wh * $t.Region.Y; W = $ww * $t.Region.W; H = $wh * $t.Region.H }
+        $screenRegion = [int[]]@(($rect[0] + $region.L), ($rect[1] + $region.T), $region.W, $region.H)
+    }
+    $useSmart = $Smart -or [bool]$Script:Config.ZoomSmartSearch
+    $attempts = New-Object System.Collections.ArrayList
+    $first = $null
+    $note = {
+        param($method, $hit, [string]$why)
+        [void]$attempts.Add([pscustomobject]@{ Method = $method; Hit = $hit; Why = $why })
+        if ($hit -and -not $first) { Set-Variable -Name first -Value $hit -Scope 1 }
+    }
+
+    # 1. Name, through UI Automation.
+    if ($t.Uia) {
+        try {
+            $f = Wait-UiTask ([ZoomAuto]::UiaFindAsync($Handle, $t.Uia, [string]$t.UiaNot, $screenRegion)) 20
+            $n = $f.Hits.Count
+            if ($n -eq 1) {
+                $h = $f.Hits[0]
+                & $note 'name' (New-ZoomHit $Key $Handle 'name (UI Automation)' $h.L $h.T $h.W $h.H 1 $h.Text) ''
+            } elseif ($n -gt 1) { & $note 'name' $null "$n buttons have that name" }
+            else { & $note 'name' $null $(if ($f.Why) { "UI Automation: $($f.Why)" } else { "no button has that name" }) }
+        } catch { & $note 'name' $null "UI Automation failed: $($_.Exception.Message)" }
+    }
+
+    if ($useSmart -and ($All -or -not $first)) {
+        $pic = Get-CachedZoomPicture $Handle $Cache
+        # 2. Text (or, for small arrows, next to a button found by its text).
+        if ($t.Text) {
+            if (-not $pic) { & $note 'text' $null "no picture of the window" }
+            else {
+                $lines = Get-CachedZoomText $Handle $Cache $pic
+                if ($null -eq $lines) { & $note 'text' $null "Windows OCR isn't available" }
+                else {
+                    $boxes = @(Find-ZoomTextBoxes $lines $t.Text $region)
+                    if ($boxes.Count -eq 1) {
+                        $b = $boxes[0]
+                        & $note 'text' (New-ZoomHit $Key $Handle 'text (OCR)' ($rect[0] + $b.L) ($rect[1] + $b.T) $b.W $b.H 1 $b.Text) ''
+                    } elseif ($boxes.Count -gt 1) { & $note 'text' $null "the text appears $($boxes.Count) times" }
+                    else { & $note 'text' $null "the text wasn't read on the window" }
+                }
+            }
+        }
+        if ($t.Anchor -and -not $NoAnchor -and ($All -or -not $first)) {
+            $a = Find-ZoomTarget -Key $t.Anchor.Target -Handle $Handle -Cache $Cache -Smart:$useSmart -Quiet -All -NoShift
+            # The words line up with the arrow better than the button's box does.
+            $aText = @($a.Attempts | Where-Object { $_.Method -eq 'text' -and $_.Hit } | ForEach-Object { $_.Hit }) | Select-Object -First 1
+            if ($aText) { $a = $aText }
+            if ($a.Found) {
+                $x = $a.L + $a.W + $t.Anchor.DX * $scale
+                $y = $a.Y + $t.Anchor.DY * $scale
+                & $note 'next to' (New-ZoomHit $Key $Handle "next to $($a.Label), found by $($a.Method)" ($x - 4) ($y - 4) 8 8 $a.Score '') ''
+            } else { & $note 'next to' $null "$($Script:ZoomTargets[$t.Anchor.Target].Label) wasn't found" }
+        }
+        # 3. Logo.
+        if ($t.Icon -and ($All -or -not $first)) {
+            $icon = Join-Path $Script:ZoomIconFolder "$($t.Icon).png"
+            if (-not (Test-Path -LiteralPath $icon)) { & $note 'logo' $null "no saved icon ($($t.Icon).png)" }
+            elseif (-not $pic) { & $note 'logo' $null "no picture of the window" }
+            else {
+                try {
+                    $rx = 0; $ry = 0; $rw = 0; $rh = 0
+                    if ($region) { $rx = [int]$region.L; $ry = [int]$region.T; $rw = [int]$region.W; $rh = [int]$region.H }
+                    $m = Wait-UiTask ([ZoomAuto]::MatchAsync($pic, $icon, $scale, [double]$Script:Config.ZoomLogoMinScore, $rx, $ry, $rw, $rh)) 30
+                    if ($m.Found) { & $note 'logo' (New-ZoomHit $Key $Handle 'logo' ($rect[0] + $m.X) ($rect[1] + $m.Y) $m.W $m.H $m.Score '') '' }
+                    else { & $note 'logo' $null $m.Why }
+                } catch { & $note 'logo' $null "logo search failed: $($_.Exception.Message)" }
+            }
+        }
+    }
+
+    # 4. Fixed position from Preflight.conf (from the window's top-left, at 100%).
+    # Never with -NoFixed: a fixed position doesn't show the button is there.
+    if (-not $NoFixed -and ($All -or -not $first)) {
+        $pt = if ($Script:Config.ZoomPoints) { $Script:Config.ZoomPoints[$Key] } else { $null }
+        if ($pt) {
+            $x = $rect[0] + $pt.X * $scale; $y = $rect[1] + $pt.Y * $scale
+            & $note 'fixed' (New-ZoomHit $Key $Handle 'fixed position (Preflight.conf)' ($x - 4) ($y - 4) 8 8 0 '') ''
+        } else { & $note 'fixed' $null "none set" }
+    }
+
+    $why = (@($attempts | Where-Object { -not $_.Hit } | ForEach-Object { "$($_.Method): $($_.Why)" }) -join '; ')
+    if ($first) {
+        if ($t.ClickDY -and -not $NoShift -and $first.Method -match '^(name|text)') {
+            $first = $first.PSObject.Copy()
+            $dy = [int][Math]::Round($t.ClickDY * $scale)
+            $first.T += $dy; $first.Y += $dy
+            $first.Method = "$($first.Method), clicked $([Math]::Abs($t.ClickDY)) px $(if ($t.ClickDY -lt 0) { 'above' } else { 'below' })"
+        }
+        $first.Attempts = @($attempts)
+        if (-not $Quiet) { Write-Log ("Zoom: found {0} by {1} at {2},{3}{4}." -f $first.Label, $first.Method, $first.X, $first.Y, $(if ($first.Method -eq 'logo') { " (score {0:0.00})" -f $first.Score } else { "" })) }
+        return $first
+    }
+    if (-not $Quiet) { Write-Log "Zoom: couldn't find $($t.Label) ($why)." "WARN" }
+    return [pscustomobject]@{ Found = $false; Key = $Key; Label = $t.Label; Handle = $Handle; Why = $why; Attempts = @($attempts) }
+}
+
+# ----- Clicking ----------------------------------------------------------------------
+# How much the area around a hit changed since $Before (picture of the same window).
+function Get-ZoomChange {
+    param($Hit, $Before, [int]$Pad = 30)
+    # -1 when there's no picture to compare: that never counts as a change.
+    if (-not $Before) { return -1 }
+    $after = Get-ZoomPicture $Hit.Handle
+    if (-not $after) { return -1 }
+    try {
+        $rect = [ZoomAuto]::PhysicalRect($Hit.Handle)
+        $p = [int]($Pad * [ZoomAuto]::WindowDpi($Hit.Handle) / 96.0)
+        return [ZoomAuto]::Difference($Before, $after, $Hit.L - $rect[0] - $p, $Hit.T - $rect[1] - $p, $Hit.W + 2 * $p, $Hit.H + 2 * $p)
+    } finally { $after.Dispose() }
+}
+
+# How much part of a window (X,Y,W,H as fractions of it) changed since $Before.
+function Get-ZoomAreaChange {
+    param([IntPtr]$Handle, $Before, [double[]]$Area)
+    if (-not $Before) { return -1 }
+    $after = Get-ZoomPicture $Handle
+    if (-not $after) { return -1 }
+    try {
+        $w = $after.Width; $h = $after.Height
+        return [ZoomAuto]::Difference($Before, $after, [int]($w * $Area[0]), [int]($h * $Area[1]), [int]($w * $Area[2]), [int]($h * $Area[3]))
+    } finally { $after.Dispose() }
+}
+
+# Presses a found button: its UI Automation action, then -- only if that
+# certainly did nothing -- a cursor click. $Expect says whether it worked.
+function Invoke-ZoomPress {
+    param($Hit, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange, [double[]]$ChangeArea, [double]$ChangeMin = 4)
+    $t = $Script:ZoomTargets[$Hit.Key]
+    $before = Get-ZoomPicture $Hit.Handle
+    $windowsBefore = Get-ZoomWindowKey
+    $worked = if ($ChangeArea) { { (Get-ZoomAreaChange $Hit.Handle $before $ChangeArea) -gt $ChangeMin } }
+              elseif ($ExpectChange) { { (Get-ZoomChange $Hit $before) -gt 3 } } else { $Expect }
+    try {
+        if ($Hit.Method -like 'name*') {
+            $region = [int[]]@(0, 0, 0, 0)
+            if ($t.Region) {
+                $r = [ZoomAuto]::PhysicalRect($Hit.Handle); $ww = $r[2] - $r[0]; $wh = $r[3] - $r[1]
+                $region = [int[]]@(($r[0] + $ww * $t.Region.X), ($r[1] + $wh * $t.Region.Y), ($ww * $t.Region.W), ($wh * $t.Region.H))
+            }
+            $how = ''
+            try { $how = Wait-UiTask ([ZoomAuto]::UiaPressAsync($Hit.Handle, $t.Uia, [string]$t.UiaNot, $region)) 20 } catch { $how = '' }
+            if ($how) {
+                Write-Log "Zoom: pressed $($Hit.Label) with its UI Automation action ($how)."
+                if (Wait-ZoomCondition $worked $TimeoutSeconds) { return [pscustomobject]@{ Ok = $true; Method = "UI Automation ($how)"; Why = '' } }
+                $changed = (Get-ZoomChange $Hit $before) -gt 1.5 -or (Get-ZoomWindowKey) -ne $windowsBefore
+                if ($changed -or -not $before) {
+                    return [pscustomobject]@{ Ok = $false; Method = "UI Automation ($how)"; Why = "Zoom changed, but not as expected, so Preflight stopped rather than press again" }
+                }
+                Write-Log "Zoom: the UI Automation press did nothing, so a cursor click is next."
+            } else { Write-Log "Zoom: $($Hit.Label) has no UI Automation action, so the cursor clicks it." }
+        }
+        $where = [ZoomAuto]::CursorClick($Hit.Handle, $Hit.X, $Hit.Y)
+        if (-not $where) {
+            return [pscustomobject]@{ Ok = $false; Method = "cursor click"; Why = "something was covering it on screen, so it wasn't clicked" }
+        }
+        Write-Log "Zoom: clicked $($Hit.Label) with the cursor ($where)."
+        if (Wait-ZoomCondition $worked $TimeoutSeconds) { return [pscustomobject]@{ Ok = $true; Method = "cursor click"; Why = '' } }
+        return [pscustomobject]@{ Ok = $false; Method = "cursor click"; Why = "Zoom didn't respond to the click" }
+    } finally { if ($before) { $before.Dispose() } }
+}
+
+# ----- Keeping Preflight off Zoom ---------------------------------------------------
+# While Zoom automation runs, Preflight isn't on top and sits only in the
+# free space beside Zoom's windows (at 1080p, the strip right of Zoom), so it
+# never covers Zoom. Restore-PreflightWindow puts it back afterwards.
+$Script:PreflightSavedBounds = $null
+function Clear-ZoomArea {
+    $Script:window.Topmost = $false
+    $zoom = @(Get-ZoomAllWindows | Where-Object { $_.Width -ge 60 -and $_.Height -ge 30 })
+    if (-not $zoom.Count) { return }
+    if (-not $Script:PreflightSavedBounds) {
+        $Script:PreflightSavedBounds = @{ L = $Script:window.Left; T = $Script:window.Top; W = $Script:window.Width; H = $Script:window.Height }
+    }
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    # Zoom's positions are physical pixels; Preflight's are WPF units. Work
+    # out the ratio from Preflight's own window, so any scaling is right.
+    $me = (New-Object System.Windows.Interop.WindowInteropHelper($Script:window)).Handle
+    $mine = [ZoomAuto]::PhysicalRect($me)
+    $ratio = if ($Script:window.ActualWidth -gt 0) { ($mine[2] - $mine[0]) / $Script:window.ActualWidth } else { 1 }
+    if ($ratio -le 0) { $ratio = 1 }
+    $right = ($zoom | ForEach-Object { $_.R } | Measure-Object -Maximum).Maximum
+    $left  = $Script:window.Left + ($right - $mine[0]) / $ratio
+    $left  = [Math]::Max($wa.Left, $left)
+    $width = $wa.Right - $left
+    if ($width -lt 360) {
+        Write-Log "No room beside Zoom for Preflight ($([int]$width) wide), so it stays where it is, behind Zoom." "WARN"
+        return
+    }
+    if ([Math]::Abs($Script:window.Left - $left) -gt 1 -or [Math]::Abs($Script:window.Width - $width) -gt 1) {
+        $Script:window.Left = $left; $Script:window.Top = $wa.Top
+        $Script:window.Width = $width; $Script:window.Height = $wa.Height
+        Write-Log ("Preflight moved beside Zoom: {0:0},{1:0} {2:0}x{3:0}." -f $left, $wa.Top, $width, $wa.Height)
+        Wait-UiMs 150
+    }
+}
+
+function Restore-PreflightWindow {
+    $b = $Script:PreflightSavedBounds
+    if (-not $b) { return }
+    $Script:window.Left = $b.L; $Script:window.Top = $b.T; $Script:window.Width = $b.W; $Script:window.Height = $b.H
+    $Script:PreflightSavedBounds = $null
+}
+
+# ----- Sequences -------------------------------------------------------------------------
+function New-ZoomResult {
+    param([bool]$Ok, [string]$Message = '', [bool]$Skipped = $false)
+    if (-not $Ok) { Write-Log "Zoom automation stopped: $Message" "WARN" }
+    return [pscustomobject]@{ Ok = $Ok; Skipped = $Skipped; Message = $Message }
+}
+
+# Finds then presses one button. Returns $null when it worked, or the
+# failure in plain words. (Not Invoke-ZoomStep: that's the launch sequence's.)
+# -ChangeArea X,Y,W,H (fractions of the window) and -ChangeMin: the press
+# worked when that part of the window changes by more than -ChangeMin.
+function Invoke-ZoomAutoStep {
+    param([string]$Key, [IntPtr]$Handle, [scriptblock]$Expect, [int]$TimeoutSeconds = 6, [switch]$ExpectChange,
+          [double[]]$ChangeArea, [double]$ChangeMin = 4, [switch]$NoFixed)
+    $label = $Script:ZoomTargets[$Key].Label
+    Clear-ZoomArea
+    $cache = @{}
+    try { $hit = Find-ZoomTarget -Key $Key -Handle $Handle -Cache $cache -NoFixed:$NoFixed } finally { Clear-ZoomCache $cache }
+    if (-not $hit.Found) { return "Preflight couldn't find $label in Zoom." }
+    $r = Invoke-ZoomPress -Hit $hit -Expect $Expect -TimeoutSeconds $TimeoutSeconds -ExpectChange:$ExpectChange -ChangeArea $ChangeArea -ChangeMin $ChangeMin
+    if (-not $r.Ok) { return "Preflight pressed $label, but $($r.Why)." }
+    Write-Log "Zoom: $label worked ($($r.Method))."
+    return $null
+}
+
+function Test-ZoomTargetVisible {
+    param([string]$Key, [IntPtr]$Handle)
+    if (-not [ZoomAuto]::Exists($Handle)) { return $false }
+    $cache = @{}
+    # Only what's really on screen counts, so no fixed positions here.
+    try { return [bool](Find-ZoomTarget -Key $Key -Handle $Handle -Cache $cache -Quiet -NoFixed).Found } finally { Clear-ZoomCache $cache }
+}
+
+function Set-ZoomStatus {
+    param([string]$Message)
+    if ($Script:ZoomStatusSink) { & $Script:ZoomStatusSink $Message }
+}
+
+# ----- Starting the meeting from its link --------------------------------------------
+# The browser's Zoom page, where a "Join from Zoom Workplace app" button waits.
+# Only windows of known browsers whose title is Zoom's own page. The tab can have
+# the same name as the button, so only real buttons and links count.
+$Script:ZoomBrowserNames = @('chrome', 'msedge', 'brave', 'firefox', 'opera', 'vivaldi')
+$Script:ZoomJoinButton   = '^(join from (the )?zoom workplace( desktop)?( app)?|launch meeting)$'
+
+function Find-ZoomBrowserWindow {
+    $ids = @(Get-Process -Name $Script:ZoomBrowserNames -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    if (-not $ids.Count) { return $null }
+    return ([ZoomAuto]::Windows([int[]]$ids) | Where-Object { $_.Title -match '^(join from (the )?zoom workplace|(launch|join) meeting\b.*\bzoom\b)' } | Select-Object -First 1)
+}
+
+# $true once the button was pressed, $false when it isn't there (yet).
+function Invoke-ZoomBrowserJoin {
+    $w = Find-ZoomBrowserWindow
+    if (-not $w) { return $false }
+    try {
+        $hit = Wait-UiTask ([ZoomAuto]::UiaPressButtonAsync($w.Handle, $Script:ZoomJoinButton)) 6
+        if (-not $hit) { return $false }
+        $how = $hit.Method
+        if (-not $how) { [ZoomAuto]::PostClick($w.Handle, $hit.X, $hit.Y); $how = 'background click' }
+        Write-Log "Zoom link: pressed '$($hit.Text)' in the browser ($how)."
+        return $true
+    } catch {
+        Write-Log "Zoom link: looking for the browser's join button: $($_.Exception.Message)" "WARN"
+        return $false
+    }
+}
+
+# 500 ms, open the shortcut; 4 s later press the browser's join button if Zoom
+# isn't joining yet; then up to 15 s for the meeting window. It goes on as soon
+# as the window is there.
+function Start-ZoomMeetingFromLink {
+    if (Get-ZoomWindow -Kind Meeting) { Write-Log "A Zoom meeting is already open."; return (New-ZoomResult $true '' $true) }
+    if (-not (Sync-ZoomShortcut)) { return (New-ZoomResult $false "Preflight couldn't make the shortcut to the meeting.") }
+    Set-ZoomStatus "Starting Zoom Meeting (Will take approx. 10 seconds)"
+    Set-PreflightCover      # the browser and Zoom open behind Preflight
+    Wait-UiMs 500
+    Start-Process -FilePath $Script:ZoomShortcutPath
+    Write-Log "Zoom link: opened the meeting shortcut."
+
+    $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 4)
+    Set-PreflightCover
+    $pressed = $false
+    $end = (Get-Date).AddSeconds(15)
+    while (-not $opened -and (Get-Date) -lt $end) {
+        # Pressed once at most, and not while Zoom is already connecting.
+        if (-not $pressed -and -not (Get-ZoomWindow -Kind Connecting)) { $pressed = Invoke-ZoomBrowserJoin }
+        $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 1)
+    }
+    if (-not $opened) { return (New-ZoomResult $false "The Zoom meeting didn't open in time.") }
+    Write-Log "Zoom meeting started."
+    return (New-ZoomResult $true)
+}
+
+# Without a link: New meeting > wait for the meeting window.
+function Start-ZoomMeetingAuto {
+    if (Test-ZoomMeetingLink "$($Script:Config.ZoomMeetingLink)".Trim()) { return (Start-ZoomMeetingFromLink) }
+    if (Get-ZoomWindow -Kind Meeting) { Write-Log "A Zoom meeting is already open."; return (New-ZoomResult $true '' $true) }
+    Set-ZoomStatus "Opening Zoom..."
+    $zoomHome = Get-ZoomWindow -Kind Home
+    if (-not $zoomHome) {
+        if (-not (Test-Path $Script:Config.ZoomPath)) { return (New-ZoomResult $false "Zoom isn't installed where Preflight looks for it.") }
+        Start-Process -FilePath $Script:Config.ZoomPath     # also brings it out of the tray
+        $zoomHome = Wait-ZoomWindow -Kind Home -TimeoutSeconds 25
+        if (-not $zoomHome) { return (New-ZoomResult $false "Zoom's home screen didn't open.") }
+    }
+    Set-ZoomPlace $zoomHome.Handle $Script:Config.ZoomStartRect
+    Wait-UiMs 1500     # Zoom lays its buttons out again after a resize
+    Set-ZoomStatus "Starting the meeting..."
+    # Never pressed twice: a second press could start a second meeting.
+    $fail = Invoke-ZoomAutoStep -Key NewMeeting -Handle $zoomHome.Handle -TimeoutSeconds 10 -Expect {
+        [bool](Get-ZoomWindow -Kind Meeting) -or [bool](Get-ZoomWindow -Kind Connecting) }
+    if ($fail) { return (New-ZoomResult $false $fail) }
+    if (-not (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 40)) { return (New-ZoomResult $false "Zoom didn't open the meeting window after New meeting.") }
+    Write-Log "Zoom meeting started."
+    return (New-ZoomResult $true)
+}
+
+# Is Zoom sharing? Any window title or element named for it, or (with text
+# search) the words on a Zoom window.
+function Test-ZoomSharing {
+    $ids = @(Get-ZoomProcessIds)
+    if (-not $ids.Count) { return $false }
+    try {
+        $seen = Wait-UiTask ([ZoomAuto]::UiaAnyNameAsync([int[]]$ids, $Script:ZoomSharingNames)) 20
+        if ($seen) { Write-Log "Zoom is sharing: '$seen'."; return $true }
+    } catch { Write-Log "Checking Zoom for sharing: $($_.Exception.Message)" "WARN" }
+    if ($Script:Config.ZoomSmartSearch) {
+        foreach ($w in (Get-ZoomAllWindows | Where-Object { $_.Title -notmatch 'want to share|select a window' })) {
+            $pic = Get-ZoomPicture $w.Handle
+            if (-not $pic) { continue }
+            try {
+                $lines = Read-ZoomText $pic
+                if ($null -eq $lines) { break }
+                $boxes = @(Find-ZoomTextBoxes $lines @($Script:ZoomSharingNames) $null)
+                if ($boxes.Count) { Write-Log "Zoom is sharing: read '$($boxes[0].Text)'."; return $true }
+            } finally { $pic.Dispose() }
+        }
+    }
+    return $false
+}
+
+# ----- Sharing the computer audio, out of sight ---------------------------------------
+# Preflight stays on top, covering Zoom. Zoom's windows are read and clicked
+# behind it (messages to the window, so the mouse never moves).
+function Set-PreflightCover {
+    # On top of everything, without taking the keyboard from Zoom.
+    $Script:window.Topmost = $true
+    $me = (New-Object System.Windows.Interop.WindowInteropHelper($Script:window)).Handle
+    [void][Win32Native]::SetWindowPos($me, [IntPtr](-1), 0, 0, 0, 0, 0x13)   # topmost; no move, size or activate
+}
+
+# Where something is in the share window, read by its text. $null if it isn't
+# there exactly once. Region: fractions of the window.
+function Find-ZoomShareText {
+    param([IntPtr]$Handle, [string[]]$Patterns, [hashtable]$Region)
+    $pic = Get-ZoomPicture $Handle
+    if (-not $pic) { return $null }
+    try {
+        $lines = Read-ZoomText $pic
+        if ($null -eq $lines) { return $null }
+        $area = @{ L = $pic.Width * $Region.X; T = $pic.Height * $Region.Y; W = $pic.Width * $Region.W; H = $pic.Height * $Region.H }
+        $boxes = @(Find-ZoomTextBoxes $lines $Patterns $area)
+        if ($boxes.Count -ne 1) { return $null }
+        return @{ X = [int]($boxes[0].L + $boxes[0].W / 2); Y = [int]($boxes[0].T + $boxes[0].H / 2) }
+    } finally { $pic.Dispose() }
+}
+
+# The middle of the Computer audio tile. The name Windows gives belongs to the
+# small arrow on the tile, which only opens a menu, so from there it's up and left.
+function Find-ZoomAudioTile {
+    param([IntPtr]$Handle)
+    $scale = [ZoomAuto]::WindowDpi($Handle) / 96.0
+    $t = Find-ZoomShareText $Handle @('^computer( (audio|sound))?$') @{ X = 0; Y = 0.1; W = 0.75; H = 0.82 }
+    if ($t) { return @{ X = $t.X; Y = [int]($t.Y - 49 * $scale); By = 'its text' } }
+    try {
+        $f = Wait-UiTask ([ZoomAuto]::UiaFindAsync($Handle, '^computer\s+(audio|sound)$', '', [int[]]@(0, 0, 0, 0))) 10
+        if ($f.Hits.Count -eq 1) {
+            $r = [ZoomAuto]::PhysicalRect($Handle)
+            return @{ X = [int]($f.Hits[0].X - $r[0] - 47 * $scale); Y = [int]($f.Hits[0].Y - $r[1] - 49 * $scale); By = 'its arrow' }
+        }
+    } catch { Write-Log "Zoom: looking for Computer audio: $($_.Exception.Message)" "WARN" }
+    return $null
+}
+
+# With Computer audio selected, the right side under the preview is empty. With
+# a screen or a window selected it's full of layout buttons and options.
+function Test-ZoomAudioSelected {
+    param([IntPtr]$Handle)
+    $pic = Get-ZoomPicture $Handle
+    if (-not $pic) { return $false }
+    try {
+        $r = New-Object System.Drawing.Rectangle([int]($pic.Width * 0.765), [int]($pic.Height * 0.32), [int]($pic.Width * 0.22), [int]($pic.Height * 0.58))
+        $side = $pic.Clone($r, $pic.PixelFormat)
+        try { return [ZoomAuto]::IsBlank($side) } finally { $side.Dispose() }
+    } finally { $pic.Dispose() }
+}
+
+function Send-ZoomShareClick {
+    param([IntPtr]$Handle, [int]$X, [int]$Y, [string]$Label)
+    $r = [ZoomAuto]::PhysicalRect($Handle)
+    [ZoomAuto]::PostClick($Handle, $r[0] + $X, $r[1] + $Y)
+    Write-Log "Zoom: clicked $Label in the background at $X,$Y."
+}
+
+# Select the Zoom meeting (500 ms) > Alt+S (1000) > Others (2000) > Computer
+# audio (1000) > Share (500). Share is pressed once, and only with Computer
+# audio selected: otherwise Zoom would share the whole screen.
+function Start-ZoomAudioShareAuto {
+    $meeting = Get-ZoomWindow -Kind Meeting
+    if (-not $meeting) { return (New-ZoomResult $false "There's no Zoom meeting open to share the audio in.") }
+    Set-ZoomStatus "Sharing the computer audio (Will take approx. 10 seconds)"
+    Set-PreflightCover
+
+    Wait-UiMs 500
+    [void][Win32Native]::AllowSetForegroundWindow([Win32Native]::ASFW_ANY)
+    [void][Win32Native]::SetForegroundWindow($meeting.Handle)
+    Set-PreflightCover
+
+    $share = Find-ZoomShareWindow
+    for ($try = 1; -not $share -and $try -le 2; $try++) {
+        Wait-UiMs 600       # with the shortcut's own 400 ms: 1 second
+        if (Send-ZoomShareShortcut $meeting.Handle) { [void](Wait-ZoomCondition { [bool](Find-ZoomShareWindow) } 4) }
+        $share = Find-ZoomShareWindow
+    }
+    if (-not $share) { return (New-ZoomResult $false "Zoom's share window didn't open.") }
+    $opened = Get-Date
+    Set-PreflightCover
+    $sh = $share.Handle
+    Write-Log ("Zoom: the share window is open, {0}x{1}." -f $share.Width, $share.Height)
+
+    # Others: looked up during the 2 seconds, so that doesn't add to them.
+    Wait-UiMs 700
+    $tab = Find-ZoomShareText $sh @('^others?$', '^advanced$') @{ X = 0; Y = 0; W = 0.75; H = 0.11 }
+    $left = 2000 - [int]((Get-Date) - $opened).TotalMilliseconds
+    if ($left -gt 0) { Wait-UiMs $left }
+    if ($tab) { Send-ZoomShareClick $sh $tab.X $tab.Y 'Others' }
+    else { Write-Log "Zoom: couldn't read Others, so Preflight looks for Computer audio straight away." "WARN" }
+    Wait-UiMs 1000
+
+    # Selecting is harmless, so this one may be tried twice.
+    $selected = $false
+    for ($try = 1; -not $selected -and $try -le 2; $try++) {
+        $tile = Find-ZoomAudioTile $sh
+        if (-not $tile) { Wait-UiMs 500; continue }
+        Write-Log "Zoom: found Computer audio by $($tile.By)."
+        Send-ZoomShareClick $sh $tile.X $tile.Y 'Computer audio'
+        Wait-UiMs 500
+        $selected = Wait-ZoomCondition { Test-ZoomAudioSelected $sh } 2
+    }
+    if (-not $selected) { return (New-ZoomResult $false "Preflight couldn't select Computer audio in Zoom, so it didn't press Share.") }
+    Write-Log "Zoom: Computer audio is selected."
+
+    $button = Find-ZoomShareText $sh @('^share$') @{ X = 0.2; Y = 0.92; W = 0.6; H = 0.08 }
+    if (-not $button) { $button = @{ X = [int]($share.Width / 2); Y = [int]($share.Height - 25 * [ZoomAuto]::WindowDpi($sh) / 96.0) } }
+    Send-ZoomShareClick $sh $button.X $button.Y 'Share'
+    # Zoom hides its "You are sharing" bar with its other controls, so the
+    # share window closing after Share is the sign that it worked.
+    if (-not (Wait-ZoomCondition { -not [ZoomAuto]::Exists($sh) } 8)) {
+        return (New-ZoomResult $false "Preflight pressed Share, but Zoom's share window is still open.")
+    }
+    Write-Log "Zoom is sharing the computer audio."
+    return (New-ZoomResult $true)
+}
+
+# Parts of the share window (X,Y,W,H as fractions of it) that show a step
+# worked, measured from the recording: the list on the left, and the panel
+# on the right under the preview.
+$Script:ZoomShareListArea  = [double[]]@(0.00, 0.08, 0.75, 0.92)
+$Script:ZoomSharePanelArea = [double[]]@(0.76, 0.32, 0.24, 0.40)
+
+# Alt+S goes to the window in front, so Zoom's meeting window is brought to
+# the front first. It isn't sent unless Zoom really is in front: otherwise
+# it would land in Preflight.
+function Send-ZoomShareShortcut {
+    param([IntPtr]$Handle)
+    [void][Win32Native]::AllowSetForegroundWindow([Win32Native]::ASFW_ANY)
+    [void][Win32Native]::SetForegroundWindow($Handle)
+    Wait-UiMs 400
+    $front = [int64][Win32Native]::GetForegroundWindow()
+    if (-not (@(Get-ZoomAllWindows | ForEach-Object { [int64]$_.Handle }) -contains $front)) {
+        Write-Log "Zoom: couldn't bring Zoom's meeting window to the front, so Alt+S wasn't sent." "WARN"
+        return $false
+    }
+    [System.Windows.Forms.SendKeys]::SendWait("%s")
+    Write-Log "Zoom: Alt+S sent to the meeting window."
+    return $true
+}
+
+function Test-ZoomAutomationReady {
+    if ($Script:ZoomAutoAvailable) { return $true }
+    Write-Log "Zoom automation isn't available on this laptop: its helper didn't load ($($Script:ZoomAutoLoadError))." "WARN"
+    return $false
+}
+
+# ----- On the Zoom screens ---------------------------------------------------------------
+function Set-ZoomIntroStatus {
+    param([string]$Message)
+    $Script:zoomIntroSubtext.Text = $Message
+    $Script:window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
+}
+
+function Show-ZoomIntro {
+    $join = ($Script:State.ZoomMode -eq 'Join')
+    $auto = $Script:Config.ZoomAutoStart -and -not $join
+    $Script:State.ZoomStarted     = $false
+    $Script:State.ZoomAutoFailed  = $false
+    $Script:State.ZoomAudioShared = $false
+    $Script:State.ZoomShareTried  = $false
+    $Script:State.ZoomShareMessage = ''
+    $Script:btnOpenZoomIntro.Visibility     = 'Visible'
+    $Script:btnOpenZoomIntro.IsEnabled      = $true
+    $Script:btnOpenZoomIntro.Content        = if ($auto) { "Start Zoom Meeting" } else { "Open Zoom" }
+    $Script:btnZoomIntroContinue.Visibility = 'Collapsed'
+    $Script:zoomIntroHeading.Text = if ($join) { "First, let's join Zoom" } else { "First, let's start Zoom" }
+    $Script:zoomIntroSubtext.Text = if ($join) {
+        "• Click Open Zoom below`n• Join today's meeting`n• Come back here once you've joined"
+    } elseif ($auto) {
+        "• Click Start Zoom Meeting below`n• Zoom opens and the meeting starts`n• Wait for it to finish"
+    } else {
+        "• Click Open Zoom below`n• Start today's meeting`n• Come back here once it has started"
+    }
+    Show-Screen "ScreenZoomIntro"
+}
+
+# Preflight back in front of Zoom and the browser. It stays on top unless the
+# operator has to carry on in Zoom by hand.
+function Show-PreflightInFront {
+    param([switch]$ByHand)
+    $Script:window.Topmost = $true
+    [void]$Script:window.Activate()
+    if ($ByHand) { $Script:window.Topmost = $false }
+}
+
+function Invoke-ZoomAutoStart {
+    $Script:btnOpenZoomIntro.IsEnabled = $false
+    $Script:ZoomStatusSink = { param($m) Set-ZoomIntroStatus $m }
+    $r = $null
+    try {
+        $r = if (Test-ZoomAutomationReady) {
+            try { Start-ZoomMeetingAuto } catch { New-ZoomResult $false "Something went wrong: $($_.Exception.Message)" }
+        } else { New-ZoomResult $false "Zoom automation isn't available on this laptop." }
+        if (-not $r.Ok) {
+            $Script:State.ZoomAutoFailed = $true
+            $Script:zoomIntroHeading.Text = "Please start the meeting yourself"
+            $Script:zoomIntroSubtext.Text = "• $($r.Message)`n• Check Zoom, and start the meeting if it isn't open`n• Come back here once it has started"
+            $Script:btnOpenZoomIntro.Content = "Open Zoom"
+            $Script:btnZoomIntroContinue.Visibility = 'Visible'
+        }
+    } finally {
+        $Script:ZoomStatusSink = $null
+        $Script:btnOpenZoomIntro.IsEnabled = $true
+        Restore-PreflightWindow
+    }
+    if ($r.Ok) {
+        # Seen open, so "Have you started the meeting?" is skipped.
+        $Script:State.ZoomStarted = $true
+        $Script:State.QuestionIdx = 1
+        Show-CurrentQuestion
+    }
+    Show-PreflightInFront -ByHand:(-not $r.Ok -or -not (Test-ZoomShareOffered))
+}
+
+# The Share computer audio button. Moves on only once Zoom was seen sharing.
+function Invoke-ZoomAutoShareOnQuestion {
+    $Script:State.ZoomShareTried = $true
+    $Script:btnYes.IsEnabled = $false
+    $Script:ZoomStatusSink = { param($m) $Script:questionSubtext.Text = $m; $Script:window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render) }
+    try {
+        $s = if (Test-ZoomAutomationReady) {
+            try { Start-ZoomAudioShareAuto } catch { New-ZoomResult $false "Something went wrong: $($_.Exception.Message)" }
+        } else { New-ZoomResult $false "Zoom automation isn't available on this laptop." }
+    } finally {
+        $Script:ZoomStatusSink = $null
+        $Script:btnYes.IsEnabled = $true
+        Restore-PreflightWindow
+    }
+    if ($s.Ok) {
+        $Script:State.ZoomAudioShared = $true
+        $Script:questionText.Text     = "Zoom Setup finished"
+        $Script:questionSubtext.Text  = "The meeting has started and the computer audio is shared."
+        $Script:btnYes.Visibility     = 'Collapsed'
+        $Script:btnShowHow.Visibility = 'Collapsed'
+        Show-PreflightInFront
+        Wait-UiMs 2000
+        Advance-Question
+    } else {
+        $Script:State.ZoomShareMessage = $s.Message
+        Show-CurrentQuestion
+        Show-ZoomShareFailure
+        Show-PreflightInFront -ByHand
+    }
+}
+
+function Show-ZoomShareFailure {
+    if ($Script:State.ZoomShareMessage) {
+        $Script:questionSubtext.Text = "$($Script:State.ZoomShareMessage) Please share the computer audio yourself, then click Yes."
+    }
+}
+
+# ----- Settings: Test Zoom search / Test click -----------------------------------
+function Set-ZoomTestResult {
+    param([string]$Text)
+    $Script:zoomTestResult.Visibility = 'Visible'
+    $Script:zoomTestResult.Text = $Text
+    $Script:window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
+}
+
+function Get-ZoomWindowName {
+    param($w)
+    if ($w.Title -match 'want to share|select a window') { return "Share window" }
+    $kind = Get-ZoomWindow -Kind Meeting -Windows @([pscustomobject]@{ Visible = $true; Title = $w.Title })
+    if ($kind) { return "Meeting window" }
+    if (Get-ZoomWindow -Kind Home -Windows @([pscustomobject]@{ Visible = $true; Title = $w.Title })) { return "Home window" }
+    if ($w.Title) { return "Window '$($w.Title)'" }
+    return "Untitled Zoom window (a menu or pop-up)"
+}
+
+# Clicks nothing. Lists each button found on Zoom's windows right now, by
+# every method, and saves the pictures it used.
+function Invoke-ZoomSearchTest {
+    if (-not (Test-ZoomAutomationReady)) { Set-ZoomTestResult "Zoom automation isn't available on this laptop: its helper didn't load. The log says why."; return }
+    $Script:btnZoomTestSearch.IsEnabled = $false; $Script:btnZoomTestClick.IsEnabled = $false
+    try {
+        Set-ZoomTestResult "Searching Zoom's windows. This clicks nothing..."
+        Clear-ZoomArea
+        $windows = @(Get-ZoomAllWindows | Where-Object { $_.Width -ge 60 -and $_.Height -ge 30 })
+        if (-not $windows.Count) { Set-ZoomTestResult "Zoom isn't open, so there's nothing to search. Open Zoom and try again."; return }
+        $dir = Join-Path $Script:ConfigDir ("Zoom search test\" + (Get-Date -Format 'yyyy-MM-dd HHmmss'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $out = New-Object System.Collections.ArrayList
+        [void]$out.Add("Nothing was clicked. Every method was tried, even with Text and logo search off.")
+        [void]$out.Add("Pictures saved in: $dir")
+        [void]$out.Add("They may show names or meeting details. Delete them when you're done.")
+        $ocrOk = [bool](Get-ZoomOcrEngine)
+        [void]$out.Add($(if ($ocrOk) { "Windows OCR: available." } else { "Windows OCR: not available, so text search is skipped." }))
+        [void]$out.Add("")
+        $n = 0
+        foreach ($w in $windows) {
+            $n++
+            $cache = @{}
+            try {
+                $name = Get-ZoomWindowName $w
+                [void]$out.Add(("{0}. {1}  ({2},{3}  {4}x{5}, {6}% scaling)" -f $n, $name, $w.L, $w.T, $w.Width, $w.Height, [int]($w.Dpi * 100 / 96)))
+                $pic = Get-CachedZoomPicture $w.Handle $cache
+                if ($pic) { $pic.Save((Join-Path $dir ("{0:00}.png" -f $n)), [System.Drawing.Imaging.ImageFormat]::Png) }
+                else { [void]$out.Add("   No picture: the window came out blank.") }
+                foreach ($key in $Script:ZoomTargets.Keys) {
+                    Set-ZoomTestResult "Searching window $n of $($windows.Count) for $($Script:ZoomTargets[$key].Label)..."
+                    $r = Find-ZoomTarget -Key $key -Handle $w.Handle -Cache $cache -All -Smart -Quiet
+                    $hits = @($r.Attempts | Where-Object { $_.Hit })
+                    if (-not $hits.Count) { continue }
+                    [void]$out.Add("   $($Script:ZoomTargets[$key].Label):  would click at $($r.X),$($r.Y)")
+                    foreach ($a in $r.Attempts) {
+                        if ($a.Hit) {
+                            $score = if ($a.Method -eq 'logo') { "  score {0:0.00}" -f $a.Hit.Score } else { "" }
+                            [void]$out.Add(("      {0,-8} found at {1},{2}{3}" -f $a.Method, $a.Hit.X, $a.Hit.Y, $score))
+                        } else { [void]$out.Add(("      {0,-8} {1}" -f $a.Method, $a.Why)) }
+                    }
+                }
+            } finally { Clear-ZoomCache $cache }
+            [void]$out.Add("")
+        }
+        [void]$out.Add("Buttons not listed weren't found on any window by any method.")
+        $text = $out -join "`r`n"
+        Set-Content -LiteralPath (Join-Path $dir "results.txt") -Value $text -Encoding UTF8
+        Set-ZoomTestResult $text
+        Write-Log "Zoom search test saved in $dir"
+    } catch {
+        Set-ZoomTestResult "The test stopped: $($_.Exception.Message)"
+        Write-Log "Zoom search test failed: $($_.Exception.Message)" "ERROR"
+    } finally { Restore-PreflightWindow; $Script:btnZoomTestSearch.IsEnabled = $true; $Script:btnZoomTestClick.IsEnabled = $true }
+}
+
+# Opens the small menu beside New meeting with one click, reports
+# the method that worked, and closes the menu. Never starts a meeting.
+function Invoke-ZoomClickTest {
+    if (-not (Test-ZoomAutomationReady)) { Set-ZoomTestResult "Zoom automation isn't available on this laptop: its helper didn't load. The log says why."; return }
+    $Script:btnZoomTestSearch.IsEnabled = $false; $Script:btnZoomTestClick.IsEnabled = $false
+    $cache = @{}
+    try {
+        $zoomHome = Get-ZoomWindow -Kind Home
+        if (-not $zoomHome) { Set-ZoomTestResult "Zoom's home screen isn't open. Open Zoom (not in a meeting) and try again. Nothing was clicked."; return }
+        Set-ZoomPlace $zoomHome.Handle $Script:Config.ZoomStartRect
+        Wait-UiMs 1500
+        Clear-ZoomArea
+        Set-ZoomTestResult "Looking for the small arrow beside New meeting..."
+        $arrow = Find-ZoomTarget -Key NewMeetingArrow -Handle $zoomHome.Handle -Cache $cache -Smart
+        if (-not $arrow.Found) { Set-ZoomTestResult "Couldn't find the small arrow beside New meeting, so nothing was clicked.`r`n$($arrow.Why)"; return }
+        # Never click on the words "New meeting" themselves: that could start a meeting.
+        $nm = Find-ZoomTarget -Key NewMeeting -Handle $zoomHome.Handle -Cache $cache -Smart -Quiet -All -NoShift
+        foreach ($box in @($nm.Attempts | Where-Object { $_.Method -eq 'text' -and $_.Hit } | ForEach-Object { $_.Hit })) {
+            if ($arrow.X -ge $box.L - 4 -and $arrow.X -le $box.L + $box.W + 4 -and $arrow.Y -ge $box.T - 4 -and $arrow.Y -le $box.T + $box.H + 4) {
+                Set-ZoomTestResult "The arrow's position is on the words New meeting, so nothing was clicked (it could start a meeting)."; return
+            }
+        }
+        $windowsBeforeTest = @(Get-ZoomAllWindows | ForEach-Object { [int64]$_.Handle })
+        Set-ZoomTestResult "Opening the menu..."
+        $r = Invoke-ZoomPress -Hit $arrow -TimeoutSeconds 4 -Expect {
+            @(Get-ZoomAllWindows | Where-Object { $windowsBeforeTest -notcontains [int64]$_.Handle }).Count -gt 0 }
+        $new = @(Get-ZoomAllWindows | Where-Object { $windowsBeforeTest -notcontains [int64]$_.Handle })
+        $meetingNow = [bool](Get-ZoomWindow -Kind Meeting) -or [bool](Get-ZoomWindow -Kind Connecting)
+        foreach ($w in $new) { if ($w.Title -notmatch 'meeting|connecting') { [ZoomAuto]::PostEscape($w.Handle) } }
+        Wait-UiMs 800
+        $left = @(Get-ZoomAllWindows | Where-Object { $windowsBeforeTest -notcontains [int64]$_.Handle -and $_.Title -notmatch 'meeting|connecting' })
+        $lines = @("Found the arrow by $($arrow.Method) at $($arrow.X),$($arrow.Y).")
+        if ($r.Ok) { $lines += "Opened the menu with: $($r.Method)." } else { $lines += "Neither method opened the menu: $($r.Why)." }
+        if ($new.Count) { $lines += $(if ($left.Count) { "The menu is still open: press Esc in Zoom to close it." } else { "Closed the menu again." }) }
+        if ($meetingNow) { $lines += "Warning: a Zoom meeting window is open. Check Zoom." }
+        Set-ZoomTestResult ($lines -join "`r`n")
+        Write-Log ("Zoom click test: " + ($lines -join ' '))
+    } catch {
+        Set-ZoomTestResult "The test stopped: $($_.Exception.Message)"
+        Write-Log "Zoom click test failed: $($_.Exception.Message)" "ERROR"
+    } finally {
+        Clear-ZoomCache $cache
+        Restore-PreflightWindow
+        $Script:btnZoomTestSearch.IsEnabled = $true; $Script:btnZoomTestClick.IsEnabled = $true
+    }
 }
 
 function Show-EmeetSetupScreen {
@@ -3029,6 +4801,15 @@ function Show-InitialSetup {
     $Script:setupOverlay.Visibility            = 'Visible'
 }
 
+function Start-ZoomInBackground {
+    # Zoom opens together with Preflight, so it's signed in and ready by the
+    # time the operator clicks Start Zoom Meeting.
+    if (-not $Script:Config.ZoomAutoStart -or $Script:NeedsInitialSetup) { return }
+    if (@(Get-ZoomProcessIds).Count -or -not (Test-Path $Script:Config.ZoomPath)) { return }
+    try   { Start-Process -FilePath $Script:Config.ZoomPath; $Script:ZoomOpenedEarly = $true; Write-Log "Zoom opened together with Preflight." }
+    catch { Write-Log "Opening Zoom with Preflight failed: $($_.Exception.Message)" "WARN" }
+}
+
 function Start-PreflightFlow {
     # The normal startup pipeline -- runs once a preference file is in place,
     # whether that's because it already existed, or the Setup Wizard just wrote one.
@@ -3043,8 +4824,8 @@ function Start-PreflightFlow {
         $Script:zoomStartTimer.Stop()
         $alreadyUp = Get-Process -Name "Zoom" -ErrorAction SilentlyContinue |
                      Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.Length -gt 0 }
-        if ($alreadyUp) {
-            Write-Log "Zoom already visible -- skipping background launch."
+        if ($alreadyUp -or $Script:ZoomOpenedEarly) {
+            Write-Log "Zoom already open -- skipping background launch."
         } elseif (Test-Path $Script:Config.ZoomPath) {
             try   { Start-Process -FilePath $Script:Config.ZoomPath; Write-Log "Zoom launched in background." }
             catch { Write-Log "Zoom background launch failed: $($_.Exception.Message)" "WARN" }
@@ -3058,11 +4839,11 @@ function Start-PreflightFlow {
 $Script:HiddenConfigKeys = @(
     'AdminMode','TestMode','WebcamInstanceId','UsbAudioInstanceId',
     'JwLibraryShortcut','ObsPath','M3Path','ZoomPath',
-    'AutoUpdate','UpdateRepo','UpdateTimeoutSec'
+    'AutoUpdate','UpdateRepo','UpdateTimeoutSec','ZoomMeetingId'
 )
 # Keys already covered by the General section (and Setup Wizard).
 $Script:SimpleConfigKeys = @(
-    'CongregationName','ZoomSelfHostingMode','ObsDynamicSceneMode',
+    'CongregationName','ZoomSelfHostingMode','ZoomAutoStart','ZoomMeetingLink','ZoomAutoShareAudio','ZoomSmartSearch','ObsDynamicSceneMode',
     'ObsSceneWeekend','ObsSceneMidweek','EmeetIntegMode','EmeetPath'
 )
 # Structural/technical values that aren't a single toggle or text field.
@@ -3070,7 +4851,7 @@ $Script:TechnicalConfigKeys = @(
     'UiRefreshMs','PollIntervalSec','WindowWaitSeconds','ZoomActivationWait',
     'ZoomFocusSettle','ZoomSidebarRender','FinalMessageHold','VideoErrorHold',
     'DataFolder','Layout','LayoutStandard','LayoutEmeet',
-    'EmeetVcamRect',
+    'EmeetVcamRect','ZoomPoints','ZoomStartRect','ZoomMeetingRect','ZoomLogoMinScore',
     'M3ProcessNames','ZoomProcessNames','ObsProcessNames','EmeetProcessNames'
 )
 $Script:FriendlyConfigLabels = @{
@@ -3660,6 +5441,13 @@ function Show-SettingsMenu {
     $Script:setStartWithWindows.IsChecked    = Test-Path -LiteralPath (Get-StartupShortcutPath)
     $Script:setCongregationName.Text         = $Script:Config.CongregationName
     $Script:setZoomHosting.IsChecked         = $Script:Config.ZoomSelfHostingMode
+    $Script:setZoomAutoStart.IsChecked       = [bool]$Script:Config.ZoomAutoStart
+    $Script:setZoomAutoShare.IsChecked       = [bool]$Script:Config.ZoomAutoShareAudio
+    $Script:setZoomMeetingLink.Text          = $Script:Config.ZoomMeetingLink
+    $Script:setZoomLinkPanel.Visibility      = if ($Script:Config.ZoomAutoStart) { 'Visible' } else { 'Collapsed' }
+    $Script:setZoomLinkError.Visibility      = 'Collapsed'
+    $Script:setZoomSmartSearch.IsChecked     = [bool]$Script:Config.ZoomSmartSearch
+    $Script:zoomTestResult.Visibility        = 'Collapsed'
     $Script:setObsScenes.IsChecked           = $Script:Config.ObsDynamicSceneMode
     $Script:setObsSceneNamesPanel.Visibility = if ($Script:Config.ObsDynamicSceneMode) { 'Visible' } else { 'Collapsed' }
     $Script:setObsSceneWeekend.Text          = $Script:Config.ObsSceneWeekend
@@ -3785,10 +5573,9 @@ function Move-WindowHandle {
 }
 
 function Show-BluetoothSetupScreen {
-    # First step of Equipment Check when BluetoothMode is on. Topmost goes off
-    # here since the operator needs to interact with the real Windows
-    # Bluetooth Settings window, not just this app.
-    $Script:window.Topmost = $false
+    # First step of Equipment Check when BluetoothMode is on. Preflight stays
+    # on top; Windows' Bluetooth Settings is put above it when it opens.
+    $Script:window.Topmost = $true
     $Script:btSubQ1Panel.Visibility = 'Visible'
     $Script:btSubQ2Panel.Visibility = 'Collapsed'
     $Script:btInstructionsPanel.Visibility = 'Collapsed'
@@ -3822,10 +5609,8 @@ function Open-BluetoothSettingsPositioned {
     # this tries both, but hasn't been verified on every build. If it doesn't
     # land in the right spot, preflight.log will show what happened; the
     # operator can still just move/resize the Settings window manually.
-    # Drop our own Topmost flag first -- otherwise the preflight window stays
-    # pinned above Settings no matter what we do to the Settings window below.
-    $Script:window.Topmost = $false
-
+    # Settings goes above Preflight, so Zoom stays hidden. Only if that can't
+    # be done does Preflight stop being on top, so Settings can be reached.
     try {
         Start-Process "ms-settings:bluetooth"
         Write-Log "Launched ms-settings:bluetooth."
@@ -3839,6 +5624,7 @@ function Open-BluetoothSettingsPositioned {
     $proc = Find-AppMainWindow -ProcessNames @("SystemSettings","ApplicationFrameHost") `
                                 -TimeoutSeconds 8 -TitleContains "Settings"
     if (-not $proc) {
+        $Script:window.Topmost = $false
         Write-Log "Bluetooth Settings window not found -- could not auto-position it." "WARN"
         return
     }
@@ -3852,8 +5638,10 @@ function Open-BluetoothSettingsPositioned {
         [Win32Native]::MoveWindow($proc.MainWindowHandle, [int]$topLeft.X, [int]$topLeft.Y, $w, $h, $true) | Out-Null
         [Win32Native]::AllowSetForegroundWindow([Win32Native]::ASFW_ANY) | Out-Null
         [Win32Native]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
+        if (-not [Win32Native]::SetWindowPos($proc.MainWindowHandle, [IntPtr](-1), 0, 0, 0, 0, 0x43)) { $Script:window.Topmost = $false }
         Write-Log "Positioned Bluetooth Settings window over the reference panel and brought it to front."
     } catch {
+        $Script:window.Topmost = $false
         Write-Log "Could not position Bluetooth Settings window: $($_.Exception.Message)" "WARN"
     }
 }
@@ -4340,6 +6128,7 @@ function Enter-RegularMeetingFlow {
     Build-DetCards
     if ($Script:Config.ZoomSelfHostingMode) {
         $Script:State.ZoomMode = "Host"
+        if ($Script:Config.ZoomAutoStart) { Show-ZoomIntro; return }
         Show-Screen "ScreenQuestion"
         Show-CurrentQuestion
     } else {
@@ -4369,6 +6158,11 @@ function Reset-PreflightState {
     $Script:State.AllHwReady       = $false
     $Script:State.AutoLaunched     = $false
     $Script:State.ZoomMode         = ""
+    $Script:State.ZoomStarted      = $false
+    $Script:State.ZoomAutoFailed   = $false
+    $Script:State.ZoomAudioShared  = $false
+    $Script:State.ZoomShareTried   = $false
+    $Script:State.ZoomShareMessage = ""
     $Script:State.Flow             = "Regular"
     $Script:State.NonZoomProgram   = ""
     $Script:State.BluetoothConfirmed = $false
@@ -4442,20 +6236,20 @@ $Script:btnProgramJwLibrary.Add_Click({
 $Script:btnZoomModeHost.Add_Click({
     $Script:State.ZoomMode = "Host"
     $Script:Sections[0].Questions = $Script:ZoomQuestionsHost
-    $Script:zoomIntroHeading.Text = "First, let's start Zoom"
-    $Script:zoomIntroSubtext.Text = "• Click Open Zoom below`n• Start today's meeting`n• Come back here once it has started"
-    Show-Screen "ScreenZoomIntro"
+    Show-ZoomIntro
 })
 
 $Script:btnZoomModeJoin.Add_Click({
     $Script:State.ZoomMode = "Join"
     $Script:Sections[0].Questions = $Script:ZoomQuestionsJoin
-    $Script:zoomIntroHeading.Text = "First, let's join Zoom"
-    $Script:zoomIntroSubtext.Text = "• Click Open Zoom below`n• Join today's meeting`n• Come back here once you've joined"
-    Show-Screen "ScreenZoomIntro"
+    Show-ZoomIntro
 })
 
 $Script:btnOpenZoomIntro.Add_Click({
+    if ($Script:Config.ZoomAutoStart -and $Script:State.ZoomMode -eq 'Host' -and -not $Script:State.ZoomAutoFailed) {
+        Invoke-ZoomAutoStart
+        return
+    }
     $Script:btnOpenZoomIntro.IsEnabled = $false
     $Script:zoomIntroSubtext.Text = "Opening Zoom..."
     $Script:window.Topmost = $false
@@ -4489,11 +6283,20 @@ $Script:btnOpenZoomIntro.Add_Click({
 })
 
 $Script:btnZoomIntroContinue.Add_Click({
+    # Skip what Preflight already did and saw: "Have you started the meeting?"
+    # and, if it shared the audio, "Have you shared computer audio?" too.
+    if ($Script:State.ZoomAudioShared) {
+        $Script:State.QuestionIdx = $Script:Sections[$Script:State.SectionIdx].Questions.Count - 1
+        Advance-Question
+        return
+    }
+    $Script:State.QuestionIdx = if ($Script:State.ZoomStarted) { 1 } else { 0 }
     Show-Screen "ScreenQuestion"
     Show-CurrentQuestion
+    if ($Script:State.QuestionIdx -eq 1) { Show-ZoomShareFailure }
 })
 
-$Script:btnYes.Add_Click({    Confirm-QuestionYes })
+$Script:btnYes.Add_Click({ if (Test-ZoomShareOffered) { Invoke-ZoomAutoShareOnQuestion } else { Confirm-QuestionYes } })
 $Script:btnYesEq.Add_Click({  Confirm-QuestionYes })
 $Script:btnShowHow.Add_Click({ Open-MediaVideo })
 
@@ -4610,8 +6413,22 @@ foreach ($pair in @(
 # Updates
 $Script:btnUpdCheckNow.Add_Click({ Start-UpdateCheck -FromSettings })
 
+$Script:btnZoomTestSearch.Add_Click({ Invoke-ZoomSearchTest })
+$Script:btnZoomTestClick.Add_Click({
+    # The pop-up sits under Settings by default, so lift it for this one.
+    [System.Windows.Controls.Panel]::SetZIndex($Script:confirmActionOverlay, 300)
+    Show-ConfirmAction -Header "Test a click on Zoom?" -Bullets @(
+        "Preflight opens the small menu beside New meeting on Zoom's home screen, then closes it.",
+        "It doesn't start a meeting or share anything. The mouse may move briefly, then goes back.",
+        "Zoom must be open on its home screen, not in a meeting.") `
+        -OnConfirm { [System.Windows.Controls.Panel]::SetZIndex($Script:confirmActionOverlay, 180); Invoke-ZoomClickTest } `
+        -OnCancel  { [System.Windows.Controls.Panel]::SetZIndex($Script:confirmActionOverlay, 180) }
+})
 $Script:setObsScenes.Add_Click({
     $Script:setObsSceneNamesPanel.Visibility = if ($Script:setObsScenes.IsChecked -eq $true) { 'Visible' } else { 'Collapsed' }
+})
+$Script:setZoomAutoStart.Add_Click({
+    $Script:setZoomLinkPanel.Visibility = if ($Script:setZoomAutoStart.IsChecked -eq $true) { 'Visible' } else { 'Collapsed' }
 })
 $Script:setEmeetVcam.Add_Click({
     $Script:setEmeetPathPanel.Visibility = if ($Script:setEmeetVcam.IsChecked -eq $true) { 'Visible' } else { 'Collapsed' }
@@ -4631,9 +6448,26 @@ $Script:btnSettingsSave.Add_Click({
         return
     }
 
+    $zoomLink = $Script:setZoomMeetingLink.Text.Trim()
+    if (-not (Test-ZoomMeetingLink $zoomLink)) {
+        if ($Script:setZoomAutoStart.IsChecked -eq $true) {
+            Show-SettingsTab "General"
+            $Script:setZoomLinkError.Text = "Paste the full Zoom meeting link. It starts with https:// and has zoom.us/j/ in it."
+            $Script:setZoomLinkError.Visibility = 'Visible'
+            $Script:setZoomMeetingLink.BringIntoView()
+            [void]$Script:setZoomMeetingLink.Focus()
+            return
+        }
+        $zoomLink = ""      # the switch is off, so it isn't needed
+    }
+
     $updates = @{
+        ZoomMeetingLink     = $zoomLink
         CongregationName    = $Script:setCongregationName.Text.Trim()
         ZoomSelfHostingMode = [bool]$Script:setZoomHosting.IsChecked
+        ZoomAutoStart       = [bool]$Script:setZoomAutoStart.IsChecked
+        ZoomAutoShareAudio  = [bool]$Script:setZoomAutoShare.IsChecked
+        ZoomSmartSearch     = [bool]$Script:setZoomSmartSearch.IsChecked
         ObsDynamicSceneMode = [bool]$Script:setObsScenes.IsChecked
         ObsSceneWeekend     = $Script:setObsSceneWeekend.Text.Trim()
         ObsSceneMidweek     = $Script:setObsSceneMidweek.Text.Trim()
@@ -4740,6 +6574,8 @@ $Script:window.Add_ContentRendered({
     if ($Script:Config.TestMode) { $Script:testModeBanner.Visibility = 'Visible' }
     $Script:clockText.Text = (Get-Date -Format "h:mm tt")
     $Script:clockTimer.Start()
+    [void](Sync-ZoomShortcut)       # after a restart from Settings, the new link
+    Start-ZoomInBackground
 
     # The update check runs first; it then opens the setup wizard or the
     # welcome page (Complete-UpdateCheck).
