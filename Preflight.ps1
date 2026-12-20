@@ -10,7 +10,7 @@ param(
 
 # The version this file is. Bump it for every GitHub release (the release tag
 # must match, e.g. v5.6.0) -- the updater compares the two.
-$Script:AppVersion = [version]"5.7.1"
+$Script:AppVersion = [version]"5.7.2"
 
 $Script:ScriptRoot = if ($PSScriptRoot) {
     $PSScriptRoot
@@ -39,6 +39,9 @@ $Script:Config = @{
     # See "ZOOM AUTOMATION" below and the README.
     ZoomAutoStart       = $false    # host only: Preflight starts the meeting
     ZoomMeetingLink     = ""        # the meeting it starts: its Zoom link
+    ZoomReadySeconds    = 3         # Zoom's home window open this long counts as ready
+    ZoomReadyTimeoutSec = 60        # Start Zoom Meeting is enabled after this, ready or not
+    ZoomLinkRetries     = 3         # the link is opened again up to this many times
     ZoomAutoShareAudio  = $false    # Preflight shares the computer audio (Stereo)
     ZoomSmartSearch     = $false    # also find buttons by their text and logo
     # Where Zoom's home and meeting windows are kept while Preflight works.
@@ -208,6 +211,7 @@ $Script:State = @{
     ZoomMode         = ""
     ZoomStarted      = $false    # Preflight started the meeting and saw it open
     ZoomAutoFailed   = $false    # it couldn't, so the operator does it by hand
+    ZoomAutoRounds   = 0         # Start Zoom Meeting / Try again presses that failed
     ZoomAudioShared  = $false    # Preflight shared the computer audio and saw it
     ZoomShareTried   = $false    # Preflight has tried sharing it this time
     ZoomShareMessage = ""        # why it couldn't, in plain words
@@ -4148,6 +4152,69 @@ function Set-ZoomStatus {
     if ($Script:ZoomStatusSink) { & $Script:ZoomStatusSink $Message }
 }
 
+# ----- Is Zoom ready? -------------------------------------------------------------------
+# A link sent to Zoom while it's still starting or signing in is dropped, so
+# the meeting is started only once Zoom's home window has been open for
+# ZoomReadySeconds (or a meeting is already open).
+$Script:ZoomReadyHandle = [IntPtr]::Zero
+$Script:ZoomReadySince  = $null
+
+function Test-ZoomReadyNow {
+    if (Get-ZoomWindow -Kind Meeting) { return $true }
+    $w = Get-ZoomWindow -Kind Home
+    if (-not $w) { $Script:ZoomReadyHandle = [IntPtr]::Zero; $Script:ZoomReadySince = $null; return $false }
+    if ($w.Handle -ne $Script:ZoomReadyHandle -or -not $Script:ZoomReadySince) {
+        $Script:ZoomReadyHandle = $w.Handle; $Script:ZoomReadySince = Get-Date
+    }
+    return (((Get-Date) - $Script:ZoomReadySince).TotalSeconds -ge $Script:Config.ZoomReadySeconds)
+}
+
+function Open-ZoomIfClosed {
+    if (@(Get-ZoomProcessIds).Count -or -not (Test-Path $Script:Config.ZoomPath)) { return }
+    try   { Start-Process -FilePath $Script:Config.ZoomPath; Write-Log "Opened Zoom so it can get ready." }
+    catch { Write-Log "Opening Zoom failed: $($_.Exception.Message)" "WARN" }
+}
+
+# Waits (without freezing Preflight) until Zoom is ready. $false if it never got there.
+function Wait-ZoomReady {
+    if (Test-ZoomReadyNow) { return $true }
+    Set-ZoomStatus "Zoom is getting ready..."
+    Open-ZoomIfClosed
+    $ok = Wait-ZoomCondition { Test-ZoomReadyNow } $Script:Config.ZoomReadyTimeoutSec
+    if ($ok) { Write-Log "Zoom is ready." } else { Write-Log "Zoom didn't look ready after $($Script:Config.ZoomReadyTimeoutSec) s; trying anyway." "WARN" }
+    return $ok
+}
+
+# On the Zoom screen: Start Zoom Meeting stays greyed out until Zoom is ready.
+function Start-ZoomReadyWatch {
+    $Script:btnOpenZoomIntro.IsEnabled = $false
+    $Script:btnOpenZoomIntro.Content   = "Zoom is getting ready..."
+    Open-ZoomIfClosed
+    $Script:ZoomReadyDeadline = (Get-Date).AddSeconds($Script:Config.ZoomReadyTimeoutSec)
+    if (-not $Script:zoomReadyTimer) {
+        $Script:zoomReadyTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $Script:zoomReadyTimer.Interval = [TimeSpan]::FromMilliseconds(1000)
+        $Script:zoomReadyTimer.Add_Tick({
+            if ($Script:screenZoomIntro.Visibility -ne 'Visible') { $Script:zoomReadyTimer.Stop(); return }
+            $ready = $false
+            try { $ready = Test-ZoomReadyNow } catch {}
+            if ($ready -or (Get-Date) -ge $Script:ZoomReadyDeadline) {
+                $Script:zoomReadyTimer.Stop()
+                if ($ready) { Write-Log "Zoom is ready: Start Zoom Meeting enabled." }
+                else        { Write-Log "Zoom didn't look ready in time: Start Zoom Meeting enabled anyway." "WARN" }
+                $Script:btnOpenZoomIntro.Content   = "Start Zoom Meeting"
+                $Script:btnOpenZoomIntro.IsEnabled = $true
+            }
+        })
+    }
+    $Script:zoomReadyTimer.Stop()
+    $Script:zoomReadyTimer.Start()
+}
+
+function Stop-ZoomReadyWatch {
+    if ($Script:zoomReadyTimer) { $Script:zoomReadyTimer.Stop() }
+}
+
 # ----- Starting the meeting from its link --------------------------------------------
 # The browser's Zoom page, where a "Join from Zoom Workplace app" button waits.
 # Only windows of known browsers whose title is Zoom's own page. The tab can have
@@ -4178,28 +4245,56 @@ function Invoke-ZoomBrowserJoin {
     }
 }
 
-# 500 ms, open the shortcut; 4 s later press the browser's join button if Zoom
-# isn't joining yet; then up to 15 s for the meeting window. It goes on as soon
-# as the window is there.
+# Waits for Zoom to be ready, then opens the shortcut. 4 s later it presses the
+# browser's join button if Zoom isn't joining yet, then waits up to 15 s for the
+# meeting window. Not open: the link is opened again, up to ZoomLinkRetries
+# times. Opening a meeting's link twice can't start a second meeting. It goes
+# on as soon as the window is there.
 function Start-ZoomMeetingFromLink {
     if (Get-ZoomWindow -Kind Meeting) { Write-Log "A Zoom meeting is already open."; return (New-ZoomResult $true '' $true) }
     if (-not (Sync-ZoomShortcut)) { return (New-ZoomResult $false "Preflight couldn't make the shortcut to the meeting.") }
-    Set-ZoomStatus "Starting Zoom Meeting (Will take approx. 10 seconds)"
-    Set-PreflightCover      # the browser and Zoom open behind Preflight
-    Wait-UiMs 500
-    Start-Process -FilePath $Script:ZoomShortcutPath
-    Write-Log "Zoom link: opened the meeting shortcut."
+    [void](Wait-ZoomReady)
+    $retries = [Math]::Max(0, [int]$Script:Config.ZoomLinkRetries)
+    $opened  = $false
+    $made    = 0
+    for ($try = 0; $try -le $retries -and -not $opened; $try++) {
+        if (Get-ZoomWindow -Kind Meeting) { $opened = $true; break }
+        if ($try -gt 0) {
+            # Zoom is still joining from the last try: give it time rather than ask again.
+            if (Get-ZoomWindow -Kind Connecting) {
+                $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 20)
+                if ($opened) { break }
+                # Still connecting: opening the link again wouldn't help.
+                if (Get-ZoomWindow -Kind Connecting) { Write-Log "Zoom link: Zoom is stuck connecting, so the link isn't opened again." "WARN"; break }
+            }
+            Set-ZoomStatus "Starting Zoom Meeting: trying again ($try of $retries)..."
+            Write-Log "Zoom link: no meeting window yet, opening the link again ($try of $retries)."
+        } else {
+            Set-ZoomStatus "Starting Zoom Meeting (Will take approx. 10 seconds)"
+        }
+        Set-PreflightCover      # the browser and Zoom open behind Preflight
+        Wait-UiMs 500
+        Start-Process -FilePath $Script:ZoomShortcutPath
+        $made++
+        Write-Log "Zoom link: opened the meeting shortcut."
 
-    $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 4)
-    Set-PreflightCover
-    $pressed = $false
-    $end = (Get-Date).AddSeconds(15)
-    while (-not $opened -and (Get-Date) -lt $end) {
-        # Pressed once at most, and not while Zoom is already connecting.
-        if (-not $pressed -and -not (Get-ZoomWindow -Kind Connecting)) { $pressed = Invoke-ZoomBrowserJoin }
-        $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 1)
+        $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 4)
+        Set-PreflightCover
+        $pressed = $false
+        $end = (Get-Date).AddSeconds(15)
+        while (-not $opened -and (Get-Date) -lt $end) {
+            # Pressed once at most per try, and not while Zoom is already connecting.
+            if (-not $pressed -and -not (Get-ZoomWindow -Kind Connecting)) { $pressed = Invoke-ZoomBrowserJoin }
+            $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 1)
+        }
     }
-    if (-not $opened) { return (New-ZoomResult $false "The Zoom meeting didn't open in time.") }
+    if (-not $opened -and (Get-ZoomWindow -Kind Connecting)) { $opened = [bool](Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 20) }
+    if (-not $opened) {
+        $why = if (Get-ZoomWindow -Kind Connecting) { "Zoom is still connecting to the meeting." }
+               elseif ($made -gt 1) { "The Zoom meeting didn't open, even after $made tries." }
+               else { "The Zoom meeting didn't open in time." }
+        return (New-ZoomResult $false $why)
+    }
     Write-Log "Zoom meeting started."
     return (New-ZoomResult $true)
 }
@@ -4216,6 +4311,14 @@ function Start-ZoomMeetingAuto {
         $zoomHome = Wait-ZoomWindow -Kind Home -TimeoutSeconds 25
         if (-not $zoomHome) { return (New-ZoomResult $false "Zoom's home screen didn't open.") }
     }
+    if (Get-ZoomWindow -Kind Connecting) {
+        # A meeting is already on its way (from a try before): never press New meeting again.
+        if (Wait-ZoomWindow -Kind Meeting -TimeoutSeconds 40) { Write-Log "Zoom meeting started."; return (New-ZoomResult $true) }
+        return (New-ZoomResult $false "Zoom was connecting, but the meeting window didn't open.")
+    }
+    [void](Wait-ZoomReady)
+    $zoomHome = Get-ZoomWindow -Kind Home
+    if (-not $zoomHome) { return (New-ZoomResult $false "Zoom's home screen isn't open.") }
     Set-ZoomPlace $zoomHome.Handle $Script:Config.ZoomStartRect
     Wait-UiMs 1500     # Zoom lays its buttons out again after a resize
     Set-ZoomStatus "Starting the meeting..."
@@ -4417,6 +4520,7 @@ function Show-ZoomIntro {
     $auto = $Script:Config.ZoomAutoStart -and -not $join
     $Script:State.ZoomStarted     = $false
     $Script:State.ZoomAutoFailed  = $false
+    $Script:State.ZoomAutoRounds  = 0
     $Script:State.ZoomAudioShared = $false
     $Script:State.ZoomShareTried  = $false
     $Script:State.ZoomShareMessage = ''
@@ -4433,6 +4537,7 @@ function Show-ZoomIntro {
         "• Click Open Zoom below`n• Start today's meeting`n• Come back here once it has started"
     }
     Show-Screen "ScreenZoomIntro"
+    if ($auto) { Start-ZoomReadyWatch } else { Stop-ZoomReadyWatch }
 }
 
 # Preflight back in front of Zoom and the browser. It stays on top unless the
@@ -4452,7 +4557,14 @@ function Invoke-ZoomAutoStart {
         $r = if (Test-ZoomAutomationReady) {
             try { Start-ZoomMeetingAuto } catch { New-ZoomResult $false "Something went wrong: $($_.Exception.Message)" }
         } else { New-ZoomResult $false "Zoom automation isn't available on this laptop." }
-        if (-not $r.Ok) {
+        if (-not $r.Ok) { $Script:State.ZoomAutoRounds++ }
+        if (-not $r.Ok -and $Script:State.ZoomAutoRounds -lt 2) {
+            # One Try again, then it's up to the operator.
+            $Script:zoomIntroHeading.Text = "Zoom didn't start the meeting yet"
+            $Script:zoomIntroSubtext.Text = "• $($r.Message)`n• Click Try again and Preflight starts it once more"
+            $Script:btnOpenZoomIntro.Content = "Try again"
+            $Script:btnZoomIntroContinue.Visibility = 'Collapsed'
+        } elseif (-not $r.Ok) {
             $Script:State.ZoomAutoFailed = $true
             $Script:zoomIntroHeading.Text = "Please start the meeting yourself"
             $Script:zoomIntroSubtext.Text = "• $($r.Message)`n• Check Zoom, and start the meeting if it isn't open`n• Come back here once it has started"
@@ -6160,6 +6272,8 @@ function Reset-PreflightState {
     $Script:State.ZoomMode         = ""
     $Script:State.ZoomStarted      = $false
     $Script:State.ZoomAutoFailed   = $false
+    $Script:State.ZoomAutoRounds   = 0
+    Stop-ZoomReadyWatch
     $Script:State.ZoomAudioShared  = $false
     $Script:State.ZoomShareTried   = $false
     $Script:State.ZoomShareMessage = ""
@@ -6247,6 +6361,7 @@ $Script:btnZoomModeJoin.Add_Click({
 
 $Script:btnOpenZoomIntro.Add_Click({
     if ($Script:Config.ZoomAutoStart -and $Script:State.ZoomMode -eq 'Host' -and -not $Script:State.ZoomAutoFailed) {
+        Stop-ZoomReadyWatch
         Invoke-ZoomAutoStart
         return
     }

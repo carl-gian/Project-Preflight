@@ -2,6 +2,16 @@
 
 What changed in each version of Preflight. The newest is at the top.
 
+## [5.7.2] - 2026-12-20
+
+### Changed
+
+- **Start Zoom Meeting waits for Zoom.** The button stays greyed out ("Zoom is getting ready...") until Zoom's home
+  window has been open for 3 seconds, at most 60 seconds. Opening the link while Zoom was still starting is why the
+  first try often failed.
+- **The link is opened again, up to 3 times,** when no meeting window opens. Not while Zoom is already connecting.
+- **Try again.** If it still fails, the Zoom screen shows Try again once. After that, you start the meeting yourself.
+
 ## [5.7.1] - 2026-12-16
 
 ### Added
