@@ -20,6 +20,10 @@ Built for one sound desk, so anyone can set up a meeting the same way every time
 
 A Non-Zoom flow (for meetings that don't need Zoom) opens Meeting Media Manager or JW Library only.
 
+For congregations that don't use the EMEET and OBS setup, choose JW Library Meeting on the start screen. It starts
+Zoom, runs the Bluetooth and cable checks, then opens JW Library. It doesn't use OBS or share computer audio.
+To skip the start screen, turn on Settings → General → Always use JW Library mode.
+
 `Ctrl+Shift+S` closes Preflight at any time without launching anything.
 
 ## Install on a laptop

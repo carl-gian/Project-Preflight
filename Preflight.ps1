@@ -10,7 +10,7 @@ param(
 
 # The version this file is. Bump it for every GitHub release (the release tag
 # must match, e.g. v5.6.0) -- the updater compares the two.
-$Script:AppVersion = [version]"5.7.2"
+$Script:AppVersion = [version]"5.7.3"
 
 $Script:ScriptRoot = if ($PSScriptRoot) {
     $PSScriptRoot
@@ -27,6 +27,7 @@ $Script:Config = @{
     CongregationName    = "West Tagalog Lingayen Congregation"
     TestMode            = $false
     AdminMode           = $false
+    JwLibraryMode       = $false    # skip the start screen: always JW Library Meeting
     BluetoothMode       = $true
     BluetoothInstanceId = "BTHENUM\DEV_4142F4625775\7&1DA13D4F&0&BLUETOOTHDEVICE_4142F4625775"
     BluetoothDeviceName = "WN_AUDIO"
@@ -184,6 +185,11 @@ $Script:ZoomQuestionsJoin = @(
            "Without it, remote participants will NOT hear videos or music.",
            "If you haven't shared it yet, click Go back and share it now.") } }
 )
+# JW Library mode doesn't share computer audio, so only the first question.
+$Script:ZoomQuestionsJwLibrary = @(
+    @{ Text = "Have you already started the meeting?"; Sub = "Start or join the Zoom meeting before going on."; Video = "zoom-start-meeting.mp4"
+       Confirm = $Script:ZoomQuestionsHost[0].Confirm }
+)
 $Script:EquipmentQuestionsRegular = @(
     @{ Text = "Are all cables plugged into the laptop?";                Sub = "Check the photo below to confirm each cable is connected to the correct port.";  Photo = "check-laptop-connections.jpg"; Confirm = @{ Header = "Are you sure all cables are plugged in?"; Bullets = @("Compare each cable with the photo, port by port.") } }
     @{ Text = "Is the RCA-to-Aux cable connected to the mixer?";        Sub = "Connects Mixer Output to the Laptop Input";                                                        Photo = "check-rca-cable.jpg"; Confirm = @{ Header = "Are you sure the RCA-to-Aux cable is connected?"; Bullets = @("Check both ends: the mixer output and the laptop input.") } }
@@ -292,7 +298,7 @@ function Export-PreflightConfig {
     # hand-edited or expression-based lines (like ZoomPath) are preserved.
     param([string]$Path)
     $keysInOrder = @(
-        'CongregationName','TestMode','AdminMode','BluetoothMode',
+        'CongregationName','TestMode','AdminMode','JwLibraryMode','BluetoothMode',
         'BluetoothInstanceId','BluetoothDeviceName','ObsDynamicSceneMode','ObsProfile',
         'ObsSceneMidweek','ObsSceneWeekend','ZoomSelfHostingMode','ZoomAutoStart','ZoomMeetingLink','ZoomAutoShareAudio','ZoomSmartSearch',
         'EmeetIntegMode','EmeetPath',
@@ -1816,7 +1822,18 @@ $xaml = @'
             <Button x:Name="BtnUseCaseRegular" Grid.Column="1" Content="Select" Style="{StaticResource BtnYes}" VerticalAlignment="Center"/>
           </Grid>
         </Border>
-        <Border Background="#1A2338" CornerRadius="16" Padding="36,32">
+        <Border Background="#1A2338" CornerRadius="16" Padding="36,32" Margin="0,0,0,20">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Margin="0,0,24,0">
+              <TextBlock Text="JW Library Meeting" Foreground="#E8EDF6" FontSize="28" FontWeight="Bold" Margin="0,0,0,12"/>
+              <TextBlock Foreground="#9AA6BE" FontSize="18" Margin="0,0,0,4" TextWrapping="Wrap"><Run Text="• Starts Zoom, then opens JW Library."/></TextBlock>
+              <TextBlock Foreground="#9AA6BE" FontSize="18" TextWrapping="Wrap"><Run Text="• No OBS or computer audio sharing."/></TextBlock>
+            </StackPanel>
+            <Button x:Name="BtnUseCaseJwLibrary" Grid.Column="1" Content="Select" Style="{StaticResource BtnYes}" VerticalAlignment="Center"/>
+          </Grid>
+        </Border>
+        <Border x:Name="UseCaseNonZoomCard" Background="#1A2338" CornerRadius="16" Padding="36,32">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" Margin="0,0,24,0">
@@ -2508,6 +2525,26 @@ $xaml = @'
                   </StackPanel>
                 </Border>
 
+                <Border Background="#1A2338" CornerRadius="14" Padding="24,20" Margin="0,0,0,16">
+                  <StackPanel>
+                    <TextBlock Text="JW Library" Foreground="#E8EDF6" FontSize="16" FontWeight="Bold" Margin="0,0,0,8"/>
+                    <Grid MinHeight="64" Margin="0,0,0,8">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="Always use JW Library mode" Foreground="#E8EDF6" FontSize="16"/>
+                        <TextBlock Text="Goes straight to a JW Library Meeting after Welcome, without asking which kind of meeting" Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <CheckBox x:Name="SetJwLibraryMode" Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" VerticalAlignment="Center"
+                                AutomationProperties.Name="Always use JW Library mode"/>
+                    </Grid>
+                    <TextBlock Foreground="#9AA6BE" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Text="To add the shortcut: press Windows+R, type shell:AppsFolder and press Enter. Right-click JW Library and choose Create shortcut. Move that shortcut from the desktop into the folder below."/>
+                    <TextBlock x:Name="SetJwShortcutStatus" Foreground="#E8EDF6" FontSize="14" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                    <Button x:Name="BtnOpenJwFolder" Tag="{StaticResource IcoExternal}" Content="Open shortcut folder"
+                            Style="{StaticResource BtnShowHow}" HorizontalAlignment="Left"/>
+                  </StackPanel>
+                </Border>
+
                 <Border Background="#1A2338" CornerRadius="14" Padding="24,12">
                   <StackPanel>
                     <TextBlock Text="Meeting" Foreground="#E8EDF6" FontSize="16" FontWeight="Bold" Margin="0,8,0,4"/>
@@ -2842,11 +2879,13 @@ $Script:screenDetection      = $Script:window.FindName("ScreenDetection")
 $Script:screenUseCase        = $Script:window.FindName("ScreenUseCase")
 $Script:btnUseCaseRegular    = $Script:window.FindName("BtnUseCaseRegular")
 $Script:btnUseCaseNonZoom    = $Script:window.FindName("BtnUseCaseNonZoom")
+$Script:useCaseNonZoomCard   = $Script:window.FindName("UseCaseNonZoomCard")
 $Script:screenZoomChoice     = $Script:window.FindName("ScreenZoomChoice")
 $Script:btnZoomModeHost      = $Script:window.FindName("BtnZoomModeHost")
 $Script:btnZoomModeJoin      = $Script:window.FindName("BtnZoomModeJoin")
 $Script:screenProgramChoice  = $Script:window.FindName("ScreenProgramChoice")
 $Script:btnProgramM3         = $Script:window.FindName("BtnProgramM3")
+$Script:btnUseCaseJwLibrary  = $Script:window.FindName("BtnUseCaseJwLibrary")
 $Script:btnProgramJwLibrary  = $Script:window.FindName("BtnProgramJwLibrary")
 $Script:confirmActionOverlay = $Script:window.FindName("ConfirmActionOverlay")
 $Script:confirmActionHeader  = $Script:window.FindName("ConfirmActionHeader")
@@ -2930,6 +2969,9 @@ $Script:navUpdates                = $Script:window.FindName("NavUpdates")
 $Script:navAdvanced               = $Script:window.FindName("NavAdvanced")
 $Script:settingsSimplePanel       = $Script:window.FindName("SettingsSimplePanel")
 $Script:setStartWithWindows       = $Script:window.FindName("SetStartWithWindows")
+$Script:setJwShortcutStatus       = $Script:window.FindName("SetJwShortcutStatus")
+$Script:btnOpenJwFolder           = $Script:window.FindName("BtnOpenJwFolder")
+$Script:setJwLibraryMode          = $Script:window.FindName("SetJwLibraryMode")
 $Script:setEmeetVcam              = $Script:window.FindName("SetEmeetVcam")
 $Script:setEmeetPathPanel         = $Script:window.FindName("SetEmeetPathPanel")
 $Script:setEmeetPath              = $Script:window.FindName("SetEmeetPath")
@@ -3012,8 +3054,11 @@ $Script:brushPendingIcon = $bc.ConvertFromString("#9AA6BE")
 # =============================================================================
 
 function Show-ConfirmAction {
-    param([string]$Header, [string[]]$Bullets, [scriptblock]$OnConfirm, [scriptblock]$OnCancel)
-    $Script:confirmActionHeader.Text = $Header
+    param([string]$Header, [string[]]$Bullets, [scriptblock]$OnConfirm, [scriptblock]$OnCancel,
+          [string]$YesLabel = "Yes, continue", [string]$BackLabel = "Go back")
+    $Script:confirmActionHeader.Text     = $Header
+    $Script:btnConfirmActionYes.Content  = $YesLabel
+    $Script:btnConfirmActionBack.Content = $BackLabel
     $Script:confirmActionBullets.Children.Clear()
     foreach ($b in $Bullets) {
         $tb = New-Object System.Windows.Controls.TextBlock
@@ -3363,7 +3408,7 @@ function Advance-Question {
             Write-Log "All sections complete -- moving to Detection."
             if ($Script:State.Flow -eq "NonZoom") {
                 Show-Screen "ScreenProgramChoice"
-            } elseif ($Script:Config.EmeetIntegMode -and -not $Script:State.EmeetVcamEnabled) {
+            } elseif ($Script:State.Flow -ne "JwLibrary" -and $Script:Config.EmeetIntegMode -and -not $Script:State.EmeetVcamEnabled) {
                 Show-EmeetSetupScreen
             } else {
                 Show-DetectionScreen
@@ -4579,6 +4624,11 @@ function Invoke-ZoomAutoStart {
     if ($r.Ok) {
         # Seen open, so "Have you started the meeting?" is skipped.
         $Script:State.ZoomStarted = $true
+        if ($Script:State.Flow -eq "JwLibrary") {
+            Show-PreflightInFront
+            Advance-Question
+            return
+        }
         $Script:State.QuestionIdx = 1
         Show-CurrentQuestion
     }
@@ -4872,6 +4922,8 @@ function Update-Detection {
         if ($Script:State.Flow -eq "NonZoom") {
             Write-Log "Non-Zoom: auto-launching $($Script:State.NonZoomProgram)."
             Invoke-Launch
+        } elseif ($Script:State.Flow -eq "JwLibrary") {
+            Invoke-Launch
         } else {
             Show-ReadyPanel
         }
@@ -4888,7 +4940,7 @@ function Show-ReadyPanel {
 }
 
 function Update-LaunchVisibility {
-    if ($Script:State.Flow -eq "NonZoom") { $Script:launchButton.Visibility = 'Collapsed'; return }
+    if ($Script:State.Flow -in "NonZoom", "JwLibrary") { $Script:launchButton.Visibility = 'Collapsed'; return }
     $hasType = ($Script:radioMidweek.IsChecked -eq $true) -or ($Script:radioWeekend.IsChecked -eq $true)
     $Script:launchButton.Visibility = if ($hasType -and $Script:State.AllHwReady) { 'Visible' } else { 'Collapsed' }
 }
@@ -4955,7 +5007,7 @@ $Script:HiddenConfigKeys = @(
 )
 # Keys already covered by the General section (and Setup Wizard).
 $Script:SimpleConfigKeys = @(
-    'CongregationName','ZoomSelfHostingMode','ZoomAutoStart','ZoomMeetingLink','ZoomAutoShareAudio','ZoomSmartSearch','ObsDynamicSceneMode',
+    'JwLibraryMode','CongregationName','ZoomSelfHostingMode','ZoomAutoStart','ZoomMeetingLink','ZoomAutoShareAudio','ZoomSmartSearch','ObsDynamicSceneMode',
     'ObsSceneWeekend','ObsSceneMidweek','EmeetIntegMode','EmeetPath'
 )
 # Structural/technical values that aren't a single toggle or text field.
@@ -5549,9 +5601,29 @@ function Set-StartWithWindows {
     }
 }
 
+function Update-JwShortcutStatus {
+    $name  = $Script:Config.JwLibraryShortcut
+    $found = Test-Path -LiteralPath (Join-Path $Script:ScriptRoot $name)
+    $text  = if ($found) { "Shortcut found." } else { "Shortcut not found. It must be named $([IO.Path]::GetFileNameWithoutExtension($name))." }
+    $Script:setJwShortcutStatus.Text = "$text`nFolder: $($Script:ScriptRoot)"
+}
+
+function Open-JwShortcutFolder {
+    # Preflight stays on top of other windows, which would hide the folder.
+    $Script:window.Topmost = $false
+    $Script:JwFolderOpened = $true
+    try {
+        Start-Process -FilePath "explorer.exe" -ArgumentList "`"$($Script:ScriptRoot)`""
+        Write-Log "Opened the JW Library shortcut folder."
+    } catch {
+        Write-Log "Couldn't open the shortcut folder: $($_.Exception.Message)" "WARN"
+    }
+}
+
 function Show-SettingsMenu {
     $Script:setStartWithWindows.IsChecked    = Test-Path -LiteralPath (Get-StartupShortcutPath)
     $Script:setCongregationName.Text         = $Script:Config.CongregationName
+    $Script:setJwLibraryMode.IsChecked       = [bool]$Script:Config.JwLibraryMode
     $Script:setZoomHosting.IsChecked         = $Script:Config.ZoomSelfHostingMode
     $Script:setZoomAutoStart.IsChecked       = [bool]$Script:Config.ZoomAutoStart
     $Script:setZoomAutoShare.IsChecked       = [bool]$Script:Config.ZoomAutoShareAudio
@@ -5579,6 +5651,7 @@ function Show-SettingsMenu {
     $Script:LayoutSelected         = $null
     Update-LayoutToolsStatus ""
 
+    Update-JwShortcutStatus
     Build-AdvancedSettingsPanel
     Show-SettingsTab "General"
     $Script:settingsOverlay.Visibility = 'Visible'
@@ -5858,17 +5931,31 @@ $Script:btnBtTryAgain.Add_Click({
 
 
 
+function Start-JwLibrary {
+    # Sets $Script:LaunchError when it can't be opened.
+    param([string]$StepText)
+    Set-SetupStatus "Starting JW Library..." $StepText
+    $jwPath = Join-Path $Script:ScriptRoot $Script:Config.JwLibraryShortcut
+    if (Test-Path $jwPath) {
+        try { Start-Process -FilePath $jwPath; Write-Log "Launched JW Library." }
+        catch {
+            Write-Log "JW Library launch failed: $($_.Exception.Message)" "ERROR"
+            $Script:LaunchError = "The JW Library shortcut didn't work. Make it again using the steps in Settings."
+        }
+    } else {
+        Write-Log "JW Library shortcut not found: $jwPath" "ERROR"
+        $Script:LaunchError = "The JW Library shortcut is missing. Settings shows how to add it."
+    }
+}
+
 function Start-Launch {
     Write-Log "=== Launch sequence starting (Flow: $($Script:State.Flow)) ==="
+    $Script:LaunchError = $null
 
     if ($Script:State.Flow -eq "NonZoom") {
         if ($Script:State.NonZoomProgram -eq "JWLibrary") {
-            Set-SetupStatus "Starting JW Library..." "1 of 1  —  JW Library"
-            $jwPath = Join-Path $Script:ScriptRoot $Script:Config.JwLibraryShortcut
-            if (Test-Path $jwPath) {
-                try { Start-Process -FilePath $jwPath; Write-Log "Launched JW Library." }
-                catch { Write-Log "JW Library launch failed: $($_.Exception.Message)" "ERROR" }
-            } else { Write-Log "JW Library shortcut not found: $jwPath" "ERROR" }
+            Start-JwLibrary -StepText "1 of 1  —  JW Library"
+            if ($Script:LaunchError) { return }
         } else {
             $m3Step = Get-LaunchStep -ModeName "NonZoom" -AppName "M3"
             Invoke-M3Step -Step $m3Step -StepNum 1 -AppCount 1
@@ -5876,6 +5963,23 @@ function Start-Launch {
         Set-SetupStatus "All done — your meeting is ready." "Complete"
         Start-Sleep -Milliseconds $Script:Config.FinalMessageHold
         Write-Log "=== Launch sequence complete (Non-Zoom) ==="
+        return
+    }
+
+    if ($Script:State.Flow -eq "JwLibrary") {
+        # Zoom in its usual place, then JW Library. No OBS, no M3.
+        # Not repeated on Try again: the Zoom step toggles a panel.
+        $zoomStep = Get-LaunchStep -ModeName (Get-PreflightModeName) -AppName "Zoom"
+        if (-not $Script:JwZoomDone -and $zoomStep.Open -ne 0) {
+            Invoke-ZoomStep $zoomStep 1 2
+            Start-Sleep -Milliseconds $zoomStep.DelayMs
+        }
+        $Script:JwZoomDone = $true
+        Start-JwLibrary -StepText "2 of 2  —  JW Library"
+        if ($Script:LaunchError) { return }
+        Set-SetupStatus "All done — your meeting is ready." "Complete"
+        Start-Sleep -Milliseconds $Script:Config.FinalMessageHold
+        Write-Log "=== Launch sequence complete (JW Library) ==="
         return
     }
 
@@ -6230,9 +6334,12 @@ $Script:btnOpenInternet.Add_Click({ Open-NetworkSettings })
 $Script:btnOpenWebcam.Add_Click({   Open-DeviceManager   })
 
 function Enter-RegularMeetingFlow {
-    $Script:State.Flow = "Regular"
+    param([string]$Flow = "Regular")
+    $Script:State.Flow = $Flow
+    $Script:JwZoomDone = $false
+    $questions = if ($Flow -eq "JwLibrary") { $Script:ZoomQuestionsJwLibrary } else { $Script:ZoomQuestionsHost }
     $Script:Sections = @(
-        @{ Id = "zoom";      Name = "Zoom Setup";      Type = "video"; Questions = $Script:ZoomQuestionsHost }
+        @{ Id = "zoom";      Name = "Zoom Setup";      Type = "video"; Questions = $questions }
         @{ Id = "equipment"; Name = "Equipment Check"; Type = "photo"; Questions = $Script:EquipmentQuestionsRegular }
     )
     $Script:State.SectionIdx  = 0
@@ -6305,8 +6412,10 @@ $Script:btnStartOver.Add_Click({ Reset-PreflightState })
 $Script:btnWelcomeStart.Add_Click({
     $Script:welcomeOverlay.Visibility = 'Collapsed'
     $Script:btnStartOver.Visibility   = 'Visible'
-    if ($Script:Config.AdminMode) { Show-Screen "ScreenUseCase" }
-    else                          { Enter-RegularMeetingFlow    }
+    if ($Script:Config.JwLibraryMode) { Enter-RegularMeetingFlow -Flow "JwLibrary"; return }
+    # Non-Zoom is the only admin-only choice.
+    $Script:useCaseNonZoomCard.Visibility = if ($Script:Config.AdminMode) { 'Visible' } else { 'Collapsed' }
+    Show-Screen "ScreenUseCase"
 })
 
 $Script:btnUseCaseRegular.Add_Click({
@@ -6314,6 +6423,13 @@ $Script:btnUseCaseRegular.Add_Click({
     $bullets += "Configures Zoom, OBS, and Meeting Media Manager."
     Show-ConfirmAction -Header "Set this laptop up for a Regular Meeting?" -Bullets $bullets `
         -OnConfirm { Enter-RegularMeetingFlow } -OnCancel { Show-Screen "ScreenUseCase" }
+})
+
+$Script:btnUseCaseJwLibrary.Add_Click({
+    Show-ConfirmAction -Header "Set this laptop up for a JW Library Meeting?" -Bullets @(
+        "Starts Zoom, then opens JW Library.",
+        "Runs the Bluetooth and cable checks. No OBS or computer audio sharing."
+    ) -OnConfirm { Enter-RegularMeetingFlow -Flow "JwLibrary" } -OnCancel { Show-Screen "ScreenUseCase" }
 })
 
 $Script:btnUseCaseNonZoom.Add_Click({
@@ -6349,13 +6465,13 @@ $Script:btnProgramJwLibrary.Add_Click({
 
 $Script:btnZoomModeHost.Add_Click({
     $Script:State.ZoomMode = "Host"
-    $Script:Sections[0].Questions = $Script:ZoomQuestionsHost
+    if ($Script:State.Flow -ne "JwLibrary") { $Script:Sections[0].Questions = $Script:ZoomQuestionsHost }
     Show-ZoomIntro
 })
 
 $Script:btnZoomModeJoin.Add_Click({
     $Script:State.ZoomMode = "Join"
-    $Script:Sections[0].Questions = $Script:ZoomQuestionsJoin
+    if ($Script:State.Flow -ne "JwLibrary") { $Script:Sections[0].Questions = $Script:ZoomQuestionsJoin }
     Show-ZoomIntro
 })
 
@@ -6400,7 +6516,7 @@ $Script:btnOpenZoomIntro.Add_Click({
 $Script:btnZoomIntroContinue.Add_Click({
     # Skip what Preflight already did and saw: "Have you started the meeting?"
     # and, if it shared the audio, "Have you shared computer audio?" too.
-    if ($Script:State.ZoomAudioShared) {
+    if ($Script:State.ZoomAudioShared -or ($Script:State.Flow -eq "JwLibrary" -and $Script:State.ZoomStarted)) {
         $Script:State.QuestionIdx = $Script:Sections[$Script:State.SectionIdx].Questions.Count - 1
         Advance-Question
         return
@@ -6489,6 +6605,18 @@ $Script:btnSetupFinish.Add_Click({
 
 # ----- Settings Menu buttons --------------------------------------------------
 $Script:btnSettings.Add_Click({ Show-SettingsMenu })
+$Script:btnOpenJwFolder.Add_Click({ Open-JwShortcutFolder })
+# Coming back from the folder, show whether the shortcut is there now.
+$Script:window.Add_Activated({
+    if ($Script:settingsOverlay.Visibility -eq 'Visible') { Update-JwShortcutStatus }
+})
+# Back on top once Settings closes, however it was closed.
+$Script:settingsOverlay.Add_IsVisibleChanged({
+    if ($Script:JwFolderOpened -and $Script:settingsOverlay.Visibility -ne 'Visible') {
+        $Script:JwFolderOpened  = $false
+        $Script:window.Topmost = $true
+    }
+})
 $Script:btnSettingsClose.Add_Click({ $Script:settingsOverlay.Visibility = 'Collapsed' })
 $Script:btnSettingsCancel.Add_Click({ $Script:settingsOverlay.Visibility = 'Collapsed' })
 $Script:navGeneral.Add_Checked({  Show-SettingsTab "General" })
@@ -6578,6 +6706,7 @@ $Script:btnSettingsSave.Add_Click({
 
     $updates = @{
         ZoomMeetingLink     = $zoomLink
+        JwLibraryMode       = [bool]$Script:setJwLibraryMode.IsChecked
         CongregationName    = $Script:setCongregationName.Text.Trim()
         ZoomSelfHostingMode = [bool]$Script:setZoomHosting.IsChecked
         ZoomAutoStart       = [bool]$Script:setZoomAutoStart.IsChecked
@@ -6641,6 +6770,17 @@ function Invoke-Launch {
     $Script:settingUpOverlay.Visibility = 'Visible'
     $Script:window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
     try { Start-Launch } catch { Write-Log "Launch error: $($_.Exception.Message)" "ERROR" }
+    if ($Script:LaunchError) {
+        # Stay open and say so, rather than closing as if it had worked.
+        $Script:settingUpOverlay.Visibility = 'Collapsed'
+        $Script:launchButton.IsEnabled      = $true
+        Show-ConfirmAction -Header "JW Library didn't open" -Bullets @(
+            $Script:LaunchError,
+            "For this meeting, you can close Preflight and open JW Library from the Start menu."
+        ) -YesLabel "Try again" -BackLabel "Close Preflight" `
+          -OnConfirm { Invoke-Launch } -OnCancel { $Script:window.Close() }
+        return
+    }
     $Script:window.Close()
 }
 

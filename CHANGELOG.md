@@ -2,6 +2,25 @@
 
 What changed in each version of Preflight. The newest is at the top.
 
+## [5.7.3] - 2026-12-31
+
+### Added
+
+- **JW Library Meeting**, a new choice on the start screen for congregations that don't use the EMEET and OBS setup.
+  It starts Zoom, runs the Bluetooth and cable checks, then opens JW Library. No OBS or computer audio sharing.
+- **Always use JW Library mode** (Settings → General) goes straight to it after Welcome.
+- **JW Library shortcut** (Settings → General): Open shortcut folder, shows whether the shortcut is there, and how to
+  make it.
+
+### Changed
+
+- **Everyone now sees the start screen** after Welcome: Regular Meeting or JW Library Meeting. Non-Zoom Meeting still
+  needs AdminMode.
+
+### Fixed
+
+- When JW Library can't be opened, Preflight says so and offers Try again, instead of saying "All done".
+
 ## [5.7.2] - 2026-12-20
 
 ### Changed
